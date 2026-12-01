@@ -267,6 +267,49 @@ def test_a_temporary_account_this_wallet_opened_and_closed_is_fine():
     assert sides(swap(tx)) == (SOL, D(2), USDC, D(300))
 
 
+def test_a_deposit_for_an_account_that_stays_open_is_shown_separately():
+    """Found in real data. Some trading programs make the first trader pay for accounts that the program keeps."""
+    tx = Tx().lamports(ME, -2 * 10 ** 9 - 1_500_000).lamports(POOL, 2 * 10 ** 9).token(ME, MEME, 0, 900)
+    tx.account('kept-1', 0, 1_000_000).account('kept-2', 0, 500_000)
+    result = swap(tx.open(ME, 'kept-1', 1_000_000).open(ME, 'kept-2', 500_000))
+    assert (result.paid, result.received, result.deposits) == (D(2), D('0.0009'), D('0.0015'))
+
+
+def test_the_same_deposit_when_selling_for_sol():
+    tx = Tx().lamports(ME, 2 * 10 ** 9 - 1_000_000).lamports(POOL, -2 * 10 ** 9).token(ME, MEME, 900, 0)
+    result = swap(tx.account('kept', 0, 1_000_000).open(ME, 'kept', 1_000_000))
+    assert (result.paid, result.received, result.deposits) == (D('0.0009'), D(2), D('0.001'))
+
+
+def test_a_deposit_does_not_look_like_sol_in_a_swap_between_two_tokens():
+    tx = Tx().lamports(ME, -1_000_000).token(ME, MEME, 500, 0).token(ME, USDC, 0, 800)
+    result = swap(tx.account('kept', 0, 1_000_000).open(ME, 'kept', 1_000_000))
+    assert sides(result) == (MEME, D('0.0005'), USDC, D('0.0008')) and result.deposits == D('0.001')
+
+
+def test_only_a_deposit_and_a_token_is_not_a_swap():
+    tx = Tx().lamports(ME, -1_000_000).token(ME, USDC, 0, 800).account('kept', 0, 1_000_000)
+    assert reason(tx.open(ME, 'kept', 1_000_000)) == NOT_A_SWAP
+
+
+@pytest.mark.parametrize('left', [999_999, 1_000_001, 5_000_000])
+def test_a_new_account_that_holds_anything_else_is_not_measured(left):
+    """It may also hold money from the swap, so we cannot be sure."""
+    tx = Tx().lamports(ME, -2 * 10 ** 9 - 1_000_000).lamports(POOL, 2 * 10 ** 9).token(ME, MEME, 0, 900)
+    assert reason(tx.account('kept', 0, left).open(ME, 'kept', 1_000_000)) == 'deposit_moved'
+
+
+def test_a_deposit_added_to_an_account_that_already_had_money_is_not_measured():
+    tx = Tx().lamports(ME, -2 * 10 ** 9 - 1_000_000).lamports(POOL, 2 * 10 ** 9).token(ME, MEME, 0, 900)
+    assert reason(tx.account('kept', 5, 1_000_000).open(ME, 'kept', 1_000_000)) == 'deposit_moved'
+
+
+def test_your_own_new_token_account_is_not_listed_as_a_deposit_for_others():
+    tx = Tx().lamports(ME, -2 * 10 ** 9 - RENT).lamports(VAULT, 2 * 10 ** 9).token(ME, USDC, None, 300_000_000)
+    result = swap(tx.open(ME, f'{ME}:{USDC}'))
+    assert (result.paid, result.deposits) == (D(2), 0)
+
+
 def test_getting_someone_elses_deposit_is_not_counted_as_received():
     tx = Tx(payer=SPONSOR).lamports(ME, 2 * 10 ** 9 + RENT).lamports(VAULT, -2 * 10 ** 9).lamports(SPONSOR, -RENT)
     tx.token(ME, USDC, 300_000_000, 0).account('temporary', 0, 0).open(SPONSOR, 'temporary').close('temporary', ME)

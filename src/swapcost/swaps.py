@@ -4,8 +4,8 @@ Amounts are the change over the whole transaction, so a route through several po
 
 SOL is the hard part. A swap can also pay a network fee and a tip, lock a deposit in a new token account, or use a
 wrapped SOL account that exists only during the transaction. We add up the SOL in the wallet and in every token account
-it owns. Deposits and wrapped SOL then stay inside that total. Only the fee, tips and separate transfers need adding
-back. If anything else could change the SOL amount, we do not measure the swap.
+it owns. Its own deposits and wrapped SOL then stay inside that total. Only the fee, tips, separate transfers and
+deposits for other accounts need adding back. If anything else could change the SOL amount, we do not measure the swap.
 
 This finds transactions that look like swaps. A private sale can look the same, so another source must confirm that each
 one really was a trade.
@@ -64,6 +64,7 @@ class Swap:
     received: Decimal
     network_fee: Decimal   # in SOL, including any priority fee. Zero if someone else paid it
     tip: Decimal           # in SOL, sent by this wallet to one of Jito's tip accounts
+    deposits: Decimal      # in SOL, for new accounts that stay open but are not this wallet's. It may not come back
     sent_apart: Decimal    # in SOL, sent to others outside the swap. It may be an app's fee, but we cannot be sure
     mints_2022: tuple[str, ...]  # check these for a transfer fee before measuring the cost
 
@@ -139,6 +140,7 @@ def read_swap(tx: dict[str, Any], wallet: str) -> Swap | NotMeasured:
     lamports = {key: int(after[i]) - int(before[i]) for i, key in enumerate(keys)}
     tip, sent, apart = 0, defaultdict(int), 0
     made_or_destroyed, token_fee, separate = set(), False, False
+    paid_to_open: dict[str, int] = {}
     opened: dict[str, bool] = {}  # {account: whether this wallet paid the deposit}
     closed: dict[str, bool] = {}  # {account: whether this wallet got the deposit}
     for item, main in instructions(tx):
@@ -147,6 +149,8 @@ def read_swap(tx: dict[str, Any], wallet: str) -> Swap | NotMeasured:
         if item.get('programId') == SYSTEM_PROGRAM:
             if kind in {'createAccount', 'createAccountWithSeed'}:
                 opened[info['newAccount']] = from_me
+                if from_me and info['newAccount'] not in my_accounts:
+                    paid_to_open[info['newAccount']] = int(info['lamports'])
             elif kind in {'transfer', 'transferWithSeed'} and from_me and not to_me:
                 if info['destination'] in TIP_ACCOUNTS:
                     tip += int(info['lamports'])
@@ -168,14 +172,18 @@ def read_swap(tx: dict[str, Any], wallet: str) -> Swap | NotMeasured:
             apart += amount
         elif lamports.get(account, 0) != 0 and int(after[keys.index(account)]) != 0:
             return no('account_opened_or_closed')
-    change[SOL] = sum(int(after[i]) - int(before[i]) for i in mine) + fee + tip + apart
+    # A deposit for an account that stays open. The account must be new and hold exactly that deposit.
+    kept = {account: amount for account, amount in paid_to_open.items() if account in lamports
+            and int(before[keys.index(account)]) == 0 and int(after[keys.index(account)]) == amount > 0}
+    deposits = sum(kept.values())
+    change[SOL] = sum(int(after[i]) - int(before[i]) for i in mine) + fee + tip + apart + deposits
 
     paid = {mint: -amount for mint, amount in change.items() if amount < 0}
     received = {mint: amount for mint, amount in change.items() if amount > 0}
     if not paid or not received:
         return no(NOT_A_SWAP)
     # Whoever paid a deposit must also be the one who keeps it, or gets it back.
-    for account in {*opened, *closed} if change[SOL] else ():
+    for account in {*opened, *closed} - set(kept) if change[SOL] else ():
         owned = account in my_accounts
         payer = opened.get(account, owned)
         keeper = closed.get(account, owned) if account in lamports and int(after[keys.index(account)]) == 0 else owned
@@ -197,7 +205,8 @@ def read_swap(tx: dict[str, Any], wallet: str) -> Swap | NotMeasured:
     if separate:
         return no('separate_transfer')
     if SOL in (paid_mint, received_mint) and any(
-            (int(before[i]) == 0) != (int(after[i]) == 0) and i not in mine and lamports[key] != sent.get(key)
+            (int(before[i]) == 0) != (int(after[i]) == 0) and i not in mine and key not in kept
+            and lamports[key] != sent.get(key)
             for i, key in enumerate(keys)):
         return no('account_opened_or_closed')
 
@@ -207,7 +216,7 @@ def read_swap(tx: dict[str, Any], wallet: str) -> Swap | NotMeasured:
     return Swap(signature, int(tx['slot']), int(tx['blockTime']),
                 paid_mint, Decimal(paid_amount).scaleb(-decimals[paid_mint]),
                 received_mint, Decimal(received_amount).scaleb(-decimals[received_mint]),
-                sol(fee), sol(tip), sol(apart),
+                sol(fee), sol(tip), sol(deposits), sol(apart),
                 tuple(sorted(mint for mint in (paid_mint, received_mint)
                              if mint != SOL and programs.get(mint) != TOKEN_PROGRAM)))
 
