@@ -33,6 +33,9 @@ ENOUGH = 80                    # percent of the sample
 WALLETS = 5
 QUIET = 60                     # a wallet with more transactions than this in one day is not used
 DAY = 86_400
+KINDS = (('second', 1), ('second', 15), ('minute', 1))
+AGES = (1, 7, 30, 60)         # days ago
+OLD_SWAPS = 40                # for each age, with at most one from each wallet
 
 
 def load_key(path: Path) -> str:
@@ -107,11 +110,17 @@ def choose_trades(api: Api, pools: list[str]) -> list[tuple[str, dict[str, Any]]
     return found
 
 
-def wallet_trades_work(api: Api, trades: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
-    """Does CoinGecko return this wallet's trades on Solana, including one we already know it made?"""
+def wallet_trades_work(api: Api, trades: list[tuple[str, dict[str, Any]]], now: int) -> dict[str, Any]:
+    """Does CoinGecko return this wallet's trades on Solana, including one we already know it made?
+
+    It searches around the time of the trade. A busy wallet's trade can be missing from the newest 300, and CoinGecko
+    refuses (400) a search that ends in the future. Both were found with real data.
+    """
     result: dict[str, Any] = {'wallets_tried': 0, 'statuses': [], 'wallets_with_trades': 0, 'known_trade_found': 0}
     for _, trade in trades[:WALLETS]:
-        status, rows = api.rows(f'{SOLANA}/wallets/{trade["tx_from_address"]}/trades', per_page=300)
+        when = timestamp(trade['block_timestamp'])
+        status, rows = api.rows(f'{SOLANA}/wallets/{trade["tx_from_address"]}/trades', per_page=300,
+                                include_anomalous='true', **{'from': when - 60, 'to': min(when + 60, now - 5)})
         result['wallets_tried'] += 1
         result['statuses'].append(status)
         result['wallets_with_trades'] += bool(rows)
@@ -153,7 +162,7 @@ def candles(api: Api, pool: str, frame: str, size: int, before: int | None = Non
 def how_far_back(api: Api, pools: list[str], now: int) -> dict[str, Any]:
     """For each kind of candle, how many pools have one near this date? New pools may not have existed then."""
     result: dict[str, Any] = {}
-    for frame, size in (('second', 1), ('second', 15), ('minute', 1)):
+    for frame, size in KINDS:
         for days in (0, 1, 7, 30, 60):
             good = 0
             for pool in pools:
@@ -164,10 +173,11 @@ def how_far_back(api: Api, pools: list[str], now: int) -> dict[str, Any]:
     return result
 
 
-def recent_prices(api: Api, trades: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
+def recent_prices(api: Api, trades: list[tuple[str, dict[str, Any]]],
+                  kinds: tuple[tuple[str, int], ...] = KINDS) -> dict[str, Any]:
     """For how many trades is there a finished candle from the 60 seconds before?"""
     result: dict[str, Any] = {'trades': len(trades)}
-    for frame, size in (('second', 1), ('second', 15), ('minute', 1)):
+    for frame, size in kinds:
         ages, problems = [], Counter()
         for pool, trade in trades:
             when = timestamp(trade['block_timestamp'])
@@ -180,6 +190,29 @@ def recent_prices(api: Api, trades: list[tuple[str, dict[str, Any]]]) -> dict[st
         result[f'{frame}/{size}'] = {'percent_with_a_price': percent, 'enough': percent >= ENOUGH,
                                      'middle_age_seconds': statistics.median(ages) if ages else None,
                                      'problems': dict(problems)}
+    return result
+
+
+def old_swaps_have_prices(api: Api, trades: list[tuple[str, dict[str, Any]]], now: int) -> dict[str, Any]:
+    """For swaps that really happened days ago, did their own pool have a price from just before?
+
+    This replaced how_far_back as the main test of older prices. That check used today's busiest pools, and some were
+    too new to have older prices. Its first results are still kept. `trades` is only used to find wallets.
+    """
+    wallets = list(dict.fromkeys(trade['tx_from_address'] for _, trade in trades))
+    result: dict[str, Any] = {}
+    for days in AGES:
+        found, asked, refused = [], 0, 0
+        for wallet in wallets:
+            if len(found) >= OLD_SWAPS:
+                break
+            asked += 1
+            status, rows = api.rows(f'{SOLANA}/wallets/{wallet}/trades', per_page=1,
+                                    **{'from': now - (days + 1) * DAY, 'to': now - days * DAY})
+            refused += status != 200
+            found += [(row['attributes']['pool_address'], row['attributes']) for row in rows[:1]]
+        result[f'{days} days ago'] = {'wallets_asked': asked, 'refused': refused,
+                                      **recent_prices(api, found, (('second', 1), ('minute', 1)))}
     return result
 
 
@@ -256,10 +289,11 @@ def run(api: Api, chain: Chain, now: int, quick: bool, say: Any = print) -> dict
     if not trades:
         say('CoinGecko returned no Solana trades, so nothing else could be checked.')
         return report
-    step('wallet_trades_on_solana', lambda: wallet_trades_work(api, trades))
+    step('wallet_trades_on_solana', lambda: wallet_trades_work(api, trades, int(time.time())))
     step('do_trades_set_their_own_price', lambda: own_price_is_circular(trades))
     if not quick:
         step('recent_prices', lambda: recent_prices(api, trades))
+        step('old_swaps_have_prices', lambda: old_swaps_have_prices(api, trades, now))
         step('how_far_back', lambda: how_far_back(api, pools[::POOLS_PER_PAGE], now))
         step('compared_with_solana', lambda: compare_with_solana(api, chain, trades, now))
     report['calls'] = api.calls

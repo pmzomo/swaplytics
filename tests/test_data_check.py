@@ -50,8 +50,11 @@ class FakeGecko:
             return self.reply({'plan': 'Analyst', 'rate_limit_request_per_minute': 500, 'secret': KEY})
         if '/wallets/' in url:
             wallet = url.split('/wallets/')[1].split('/')[0]
+            if params['to'] > NOW:
+                return self.reply({'error': 'to is later than now'}, 400)
             rows = self.wallets.get(wallet, [trade(wallet, f'hash-{wallet}')])
-            return self.reply({'data': rows, 'meta': {'next_cursor': None}}, self.wallet_status)
+            return self.reply({'data': [r for r in rows if params['from'] <= dc.timestamp(
+                r['attributes']['block_timestamp']) <= params['to']]}, self.wallet_status)
         if '/ohlcv/' in url:
             size = params['aggregate'] * (60 if '/minute' in url else 1)
             last = params['before_timestamp'] // size * size  # the candle that contains this time, as the docs say
@@ -80,6 +83,11 @@ class FakeChain:
     def add(self, wallet, signature, tx, when=NOW - 3600, err=None):
         self.listed.setdefault(wallet, []).append({'signature': signature, 'blockTime': when, 'err': err})
         self.txs[signature] = tx.build()
+
+
+@pytest.fixture(autouse=True)
+def _now(monkeypatch):
+    monkeypatch.setattr(dc.time, 'time', lambda: NOW)
 
 
 @pytest.fixture
@@ -124,6 +132,15 @@ def test_the_quick_check_makes_few_calls(api, solana):
     assert report['wallet_trades_on_solana']['works'] and 'recent_prices' not in report and api.calls <= 15
 
 
+@pytest.mark.parametrize('age', [1, 30, 3600])
+def test_a_known_trade_is_found_by_its_time_even_if_it_is_very_new(api, age):
+    """Found with real data: a search that ends in the future is refused."""
+    known = trade('w', 'hash-w', NOW - 3600)
+    assert dc.wallet_trades_work(api, [('pool', known['attributes'])], NOW)['works']
+    result = dc.wallet_trades_work(api, [('pool', trade('w', 'x', NOW - age)['attributes'])], NOW)
+    assert result['statuses'] == [200]
+
+
 @pytest.mark.parametrize('status', [401, 403, 429, 500])
 def test_a_refused_key_stops_the_check_without_showing_the_answer(api, gecko, solana, status):
     gecko.status = status
@@ -143,14 +160,14 @@ def test_busy_answers_are_tried_again_and_counted(api, gecko):
 
 
 def test_an_answer_without_the_known_trade_does_not_count_as_working(api, gecko, solana):
-    _, trades = None, [('pool', trade('w', 'known')['attributes'])]
+    trades = [('pool', trade('w', 'known')['attributes'])]
     for rows in ([], [trade('w', 'another')]):
         gecko.wallets['w'] = rows
-        assert not dc.wallet_trades_work(api, trades)['works']
+        assert not dc.wallet_trades_work(api, trades, NOW)['works']
     gecko.wallets['w'] = [trade('w', 'known')]
-    assert dc.wallet_trades_work(api, trades)['works']
+    assert dc.wallet_trades_work(api, trades, NOW)['works']
     gecko.wallet_status = 404
-    result = dc.wallet_trades_work(api, trades)
+    result = dc.wallet_trades_work(api, trades, NOW)
     assert not result['works'] and result['statuses'] == [404]
 
 
@@ -171,6 +188,27 @@ def test_the_candle_that_contains_the_trade_never_counts_as_a_recent_price(api, 
     result = dc.recent_prices(api, trades)
     assert all(not result[name]['enough'] for name in ('second/1', 'second/15', 'minute/1'))
     assert 'too old' in str(result['second/1']['problems'])
+
+
+def test_old_swaps_use_their_own_pool_and_time(api, gecko):
+    seven = trade('a', 'old', NOW - 7 * dc.DAY - 60, pool_address='pool-used-then')
+    gecko.wallets = {'a': [trade('a', 'new'), seven], 'b': []}
+    trades = [('busy-today', trade(wallet, 'x')['attributes']) for wallet in ('a', 'a', 'b')]
+    result = dc.old_swaps_have_prices(api, trades, NOW)
+    assert [result[f'{days} days ago']['trades'] for days in dc.AGES] == [0, 1, 0, 0]
+    assert result['7 days ago']['second/1']['enough'] and not result['30 days ago']['second/1']['enough']
+    assert all(result[f'{days} days ago']['wallets_asked'] == 2 for days in dc.AGES)     # each wallet once
+    asked = [(url, params['before_timestamp']) for url, params in gecko.seen if '/ohlcv/' in url]
+    assert len(asked) == 2 and all('pool-used-then' in url and when == NOW - 7 * dc.DAY - 60 for url, when in asked)
+    gecko.gap = 90
+    assert not dc.old_swaps_have_prices(api, trades, NOW)['7 days ago']['minute/1']['enough']
+
+
+def test_the_sample_of_old_swaps_has_a_fixed_size(api, gecko):
+    wallets = [f'w{n}' for n in range(dc.OLD_SWAPS + 9)]
+    gecko.wallets = {w: [trade(w, 'h', NOW - dc.DAY - 60, pool_address='p')] for w in wallets}
+    result = dc.old_swaps_have_prices(api, [('p', trade(w, 'x')['attributes']) for w in wallets], NOW)
+    assert result['1 days ago']['trades'] == result['1 days ago']['wallets_asked'] == dc.OLD_SWAPS
 
 
 def test_an_old_candle_does_not_count_as_coverage(api, gecko):
