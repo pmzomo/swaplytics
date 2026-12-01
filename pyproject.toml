@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "swapcost"
+version = "0.0.1"
+description = "Measure what past token swaps on Solana really cost."
+requires-python = ">=3.11"
+license = "Apache-2.0"
+authors = [{ name = "Peter Nzomo", email = "pmzomo@gmail.com" }]
+dependencies = ["solana-chainkit==0.1.1"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/swapcost"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: reads real Solana data (set SWAPCOST_LIVE=1)"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF", "PL"]
+ignore = ["PLR", "RUF001", "RUF002", "RUF003"]

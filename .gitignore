@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+var/
+dist/
+build/
+*.egg-info/
+
+# Private notes for the competition entry
+PLAN.md
+submission/
