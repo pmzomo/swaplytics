@@ -9,7 +9,7 @@ description = "Measure what past token swaps on Solana really cost."
 requires-python = ">=3.11"
 license = "Apache-2.0"
 authors = [{ name = "Peter Nzomo", email = "pmzomo@gmail.com" }]
-dependencies = ["solana-chainkit==0.1.1"]
+dependencies = ["requests>=2.32,<3", "solana-chainkit==0.1.1"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
