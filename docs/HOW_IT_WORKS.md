@@ -8,15 +8,16 @@ This is the full explanation. The website has a shorter version at `/how`, and t
 2. [Why we use the pool's own record](#2-why-we-use-the-pools-own-record)
 3. [Reading PumpSwap records](#3-reading-pumpswap-records)
 4. [Reading Orca records](#4-reading-orca-records)
-5. [Trusting a record](#5-trusting-a-record)
-6. [Splitting the cost](#6-splitting-the-cost)
-7. [When we do not give a number](#7-when-we-do-not-give-a-number)
-8. [Dollar values](#8-dollar-values)
-9. [What CoinGecko does](#9-what-coingecko-does)
-10. [Speed](#10-speed)
-11. [Limits](#11-limits)
-12. [Test results](#12-test-results)
-13. [Mistakes we found and fixed](#13-mistakes-we-found-and-fixed)
+5. [Reading pump.fun records](#5-reading-pumpfun-records)
+6. [Trusting a record](#6-trusting-a-record)
+7. [Splitting the cost](#7-splitting-the-cost)
+8. [When we do not give a number](#8-when-we-do-not-give-a-number)
+9. [Dollar values](#9-dollar-values)
+10. [What CoinGecko does](#10-what-coingecko-does)
+11. [Speed](#11-speed)
+12. [Limits](#12-limits)
+13. [Test results](#13-test-results)
+14. [Mistakes we found and fixed](#14-mistakes-we-found-and-fixed)
 
 ## 1. What we measure
 
@@ -36,7 +37,8 @@ cost %   = cost / expected x 100
 The cost is split into three parts, which add up to it exactly:
 
 - **Trading fees:** every fee the pool's program took. On PumpSwap: the fee for the people who provide the pool's money,
-  the protocol fee, and the token creator's fee if there is one. On Orca: the pool's fee and the protocol fee.
+  the protocol fee, and the token creator's fee if there is one. On Orca: the pool's fee and the protocol fee. On
+  pump.fun's launch curve: the protocol fee and the creator fee.
 - **Price impact:** the gap between the pool's price just before the swap and the average price the swap got, before
   fees. A bigger swap moves the price further.
 - **Other costs:** anything that did not reach a pool, or did not reach the wallet, such as a trading app's fee taken
@@ -116,7 +118,42 @@ For a trade from B to A, the price is turned over. The two fees are both taken f
 swapped is the amount in minus both fees. Token A is always the token whose address comes first by its bytes, and the
 direction must match that order.
 
-## 5. Trusting a record
+## 5. Reading pump.fun records
+
+New tokens start on pump.fun's launch curve (program `6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P`), before they move
+to PumpSwap. For every trade, it writes a `TradeEvent` record. The layout is in
+[pump-fun/pump-public-docs](https://github.com/pump-fun/pump-public-docs), in `idl/pump.json`. We read it from the
+start, as with PumpSwap: newer records add fields at the end, and some older ones in our sample were 8 bytes shorter.
+
+The curve prices on virtual reserves of SOL and of the token, and the record shows them just after the trade. The
+trade's own amounts give them just before:
+
+```
+buy:   virtual SOL before = virtual SOL after - SOL amount    virtual tokens before = virtual tokens after + tokens
+sell:  virtual SOL before = virtual SOL after + SOL amount    virtual tokens before = virtual tokens after - tokens
+price of 1 token, in SOL = virtual SOL / virtual tokens
+```
+
+A buyer pays two fees on top of the SOL amount, and a seller has both taken from the SOL amount: the protocol fee
+(0.95% in our sample) and the creator fee (0.30%). The record also lists a buyback fee and holder rewards, but they are
+parts of those two fees, not extra. With that rule, trades made directly on pump.fun matched what the wallet paid or
+received to the lamport, and trades through apps showed the app's fee of about 1% on top. The pool address that
+CoinGecko gives is the curve itself, which pump.fun derives from the token's address, so a record and its pool always
+belong together.
+
+Each record must also pass these checks:
+
+- The curve's token account must hold exactly 206,900,000 more tokens than the record's "real" token reserves: the
+  part every curve keeps back for its move to PumpSwap. This held in all 28 records in our first look.
+- Virtual SOL x virtual tokens must be the same before and after the trade, apart from rounding of up to 2 units.
+- Each fee must equal its rate x the SOL amount, rounded up, to within 1 lamport.
+- Curves priced in a token other than SOL are not read yet (7 of those 28 records). Nor are records with a cashback, a
+  fee on the quote token, or the tax on trades in a token's first block. These were all zero in our sample.
+
+On the first half of the final test, the pump.fun reader measured 14 more swaps. All 12 of them that had an earlier
+trade on the same curve matched that trade's numbers exactly.
+
+## 6. Trusting a record
 
 Any program can write a line of data into a transaction's log, so a record could be fake. We only use one when every
 check passes:
@@ -127,7 +164,8 @@ check passes:
    short, we use nothing from it.
 2. **It is the only record for that pool** in the transaction.
 3. **It matches Solana.** For PumpSwap, the pool's two token balances before the transaction must equal the balances in
-   the record. For Orca, the order of the two tokens must match the direction.
+   the record. For Orca, the order of the two tokens must match the direction. For pump.fun, the curve's token account
+   after the trade must match the record (section 5).
 4. **The amounts fit the price.** For PumpSwap, what the pool paid out must equal what its formula gives for the amount
    swapped, to within 2 whole units of rounding. For Orca, the average price must lie between the price before and after the trade, to
    within 2 units. Transfer fees must be zero.
@@ -136,7 +174,7 @@ check passes:
 When a swap goes through several pools, we follow them from the token paid to the token received. Every pool must be
 used exactly once.
 
-## 6. Splitting the cost
+## 7. Splitting the cost
 
 For a route through pools `0` to `n - 1`, each pool's record gives: `given` (paid into the pool, with fees taken from it),
 `traded` (the part actually swapped), `gross` (what the pool paid out, before fees taken from it) and `out` (what was
@@ -155,7 +193,7 @@ other    = (paid - given[0]) x later[0]
 These always add up: `fees + impact + other = expected - received`. We work with 60 significant digits, and the code
 stops if the parts ever differ from the total by more than 1 part in 10^40.
 
-## 7. When we do not give a number
+## 8. When we do not give a number
 
 We never guess. A swap that cannot be measured is listed with its reason, and never counted in the totals.
 
@@ -163,11 +201,11 @@ We never guess. A swap that cannot be measured is listed with its reason, and ne
 |---|---|
 | Not a swap | CoinGecko lists a trade, but this wallet did not pay one token and receive another |
 | Failed | The transaction failed, so nothing was swapped |
-| Unsupported | It used a trading service we cannot read yet (anything but PumpSwap and Orca) |
+| Unsupported | It used a trading service we cannot read yet (anything but PumpSwap, Orca and pump.fun's launch curve) |
 | Token fee | A Token-2022 token has any transfer fee setting, or we cannot tell |
 | Both ways | It traded the same tokens both ways in one transaction, so it is not one swap |
 | Route | The pools do not form one path from the token paid to the token received |
-| Record | No usable record, or it failed one of the checks in section 5 |
+| Record | No usable record, or it failed one of the checks in sections 5 and 6, or a pump.fun curve priced in a token other than SOL |
 | CoinGecko differs | CoinGecko and the pool's record list different amounts |
 | Split | Someone else paid part of the swap, the wallet received more than the pools paid out, money was added between pools, more than 5% went somewhere other than the pools, or the pools gave more than their own prices allow |
 | Too small | Rounding could change the cost by more than 0.01% of the swap |
@@ -178,7 +216,7 @@ We never guess. A swap that cannot be measured is listed with its reason, and ne
 The 5% limit is there because an app's fee is usually around 1%. More than 5% is more likely a payment hidden in the
 same transaction than a cost of the swap.
 
-## 8. Dollar values
+## 9. Dollar values
 
 We only turn an amount into dollars through SOL or a dollar stablecoin (USDC, USDT, PYUSD or USDG) that the swap paid
 or received on the way. We follow the route from the token paid until we reach one of them, using the pools' exact
@@ -190,7 +228,7 @@ If no pool on the way used SOL or a stablecoin, the swap has no dollar value. It
 out of the dollar totals, and the report says how many swaps that affects. The dollar parts of each swap are rounded so
 that they add up to the rounded total.
 
-## 9. What CoinGecko does
+## 10. What CoinGecko does
 
 - **Finds the swaps:** the wallet's trades on Solana in the chosen period, with the pools and trading services they
   used. A report covers up to 200 transactions. Swaps from the last 10 minutes are not included, because CoinGecko
@@ -211,7 +249,7 @@ CoinGecko's price is the last trade's price, including that trade's fee.
 | TRUMP | 0.050% | 0.05% |
 | JLP | 0.016% | 0.02% |
 
-## 10. Speed
+## 11. Speed
 
 A 30 day report for a busy wallet reads up to 200 transactions from Solana, and free servers make that slow:
 
@@ -230,18 +268,18 @@ Copies of public data are kept, so later reports are faster: transactions and Co
 a token can charge a transfer fee for up to a year (a day if it can), token names for a day, dollar prices for 10
 minutes, and CoinGecko's list of a wallet's trades for 2 minutes.
 
-## 11. Limits
+## 12. Limits
 
 - **Trades just before the swap.** The cost starts from the pool's price just before the swap. If someone traded just
   before it and moved the price, that is not counted. We never say that a swap was attacked.
 - **Better routes.** We cannot say whether another app or route would have been cheaper.
 - **Failed transactions** are not included, because CoinGecko only lists swaps that went through.
-- **Other services.** Only PumpSwap and Orca pools are measured. In our development sample, the largest group we could
-  not read was pump.fun's own curve, which tokens use before they move to PumpSwap.
+- **Other services.** Only PumpSwap, Orca and pump.fun's launch curve are measured. pump.fun curves priced in a token
+  other than SOL are not read yet. The largest groups we cannot read are Meteora and Raydium pools.
 - **Dollar values** use SOL's nearest hourly price, so a dollar amount can be off by as much as SOL moved in that hour.
   The percentages do not depend on it.
 
-## 12. Test results
+## 13. Test results
 
 ### Automated tests
 
@@ -254,10 +292,12 @@ project, to check that the tests catch each one:
 | 1 December | Reading swap amounts, and the first cost calculation | 42 | 41, and the other change made no difference |
 | 2 December | Reading PumpSwap and Orca records (`exact.py`) | 24 | 24 |
 | 2 December, at the end | The whole project: costs, reports, CoinGecko, Solana, the website and the page's number formatting | 47 | 47 |
+| 2 December, pump.fun | Reading pump.fun's launch curve, and measuring a swap through it | 17 | 17 |
 
-In the last round the tests first missed 2 of the 47. A big price gap in the trader's favour was not marked as "price
+In the whole project round, the tests first missed 2 of the 47. A big price gap in the trader's favour was not marked as "price
 moving fast", and a request's declared size was only checked while it was being read. We added a test for each, and
-both are now caught.
+both are now caught. In the pump.fun round, they first missed a sell whose fees would take everything it paid out. We
+added a test for it too.
 
 ### The data check, 2 December 2026
 
@@ -309,33 +349,38 @@ sealed until the rules are final.
 
 | Check | Result | Pass |
 |---|---|---|
-| 1. Price before equals the price after the previous trade | 147 comparisons, and all 147 were exactly equal. For 6 pools, no earlier trade could be found | **Yes** |
-| 2. CoinGecko and the records agree | 287 records read, and none differ | **Yes** |
-| 3. Every cost adds up | 151 of 151 | **Yes** |
-| 4. Coverage | 151 of 374 measured (40.4%), using 145 PumpSwap pools and 8 Orca pools, on 14 different days | Reported |
-| 5. Speed | First run failed: one report took 218.5 seconds. After the changes in section 10, the second run took 9.4, 19.5, 88.4, 14.5 and 4.7 seconds | **Yes**, on the second run |
+| 1. Price before equals the price after the previous trade | 159 comparisons, and all 159 were exactly equal. For 9 pools, no earlier trade could be found | **Yes** |
+| 2. CoinGecko and the records agree | 308 records read, and none differ | **Yes** |
+| 3. Every cost adds up | 165 of 165 | **Yes** |
+| 4. Coverage | 165 of 374 measured (44.1%), using 146 PumpSwap pools, 14 pump.fun curves and 8 Orca pools, on 16 different days | Reported |
+| 5. Speed | First run failed: one report took 218.5 seconds. After the changes in section 11, the second run took 9.4, 19.5, 88.4, 14.5 and 4.7 seconds | **Yes**, on the second run |
+
+These include pump.fun's launch curve, added after the first check. Before it, the same half had 151 swaps measured, and
+all 147 comparisons in check 1 were exactly equal. The earlier trades for the new curves were found with
+`tools/final_test.py previous 1`, in the same way as for the other pools.
 
 Check 1 is the strongest: a pool's numbers just before our swap matched, exactly, the numbers just after the previous
 trade in that pool, read from a different transaction and with no CoinGecko data.
 
-Why the other 223 transactions in the first half were not measured:
+Why the other 209 transactions in the first half were not measured:
 
 | Reason | Transactions |
 |---|---:|
 | CoinGecko lists a trade, but the wallet did not pay one token and receive another | 56 |
-| A service we cannot read yet | 51 |
+| A service we cannot read yet | 34 |
 | Money was also sent to or from the wallet separately | 31 |
 | It traded the same tokens both ways in one transaction | 27 |
 | An account deposit was paid by one wallet and returned to another | 26 |
 | The pools do not form one path from the token paid to the token received | 23 |
 | Another account was opened or closed | 6 |
+| A pump.fun curve priced in a token other than SOL | 3 |
 | SOL moved as well as two tokens, too small to measure, or tokens created or destroyed | 3 |
 
 We looked at the first half to understand these. "Both ways" used to be counted under "the pools do not form one path";
 it now has its own reason, which changes no result. **The second half stays sealed** until the last day for new
 features, so that it tests the final code.
 
-## 13. Mistakes we found and fixed
+## 14. Mistakes we found and fixed
 
 We kept a record of every mistake, because each one changed a rule.
 

@@ -18,7 +18,8 @@ from .gecko import Gecko, GeckoError, Leg, Token, price_near
 from .swaps import REASONS as SWAP_REASONS
 from .swaps import SOL, NotMeasured, Swap, read_swap
 
-SERVICES = {'pumpswap': 'PumpSwap', 'orca': 'Orca'}  # CoinGecko's names for the trading services we can read
+# CoinGecko's names for the trading services we can read
+SERVICES = {'pumpswap': 'PumpSwap', 'orca': 'Orca', 'pump-fun': 'pump.fun'}
 MONEY = {SOL: 'solana', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v': 'usd-coin',
          'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB': 'tether',
          '2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo': 'paypal-usd',

@@ -20,7 +20,7 @@ You never connect a wallet or sign anything. Swaplytics only reads public data.
 
 1. CoinGecko finds the wallet's swaps, and the pools and trading services they used.
 2. We read each transaction from Solana. The wallet's balance changes give what it paid and received.
-3. For PumpSwap and Orca pools, we read the trading program's own record of the trade. It gives the pool's exact price
+3. For PumpSwap, Orca and pump.fun's launch curve, we read the trading program's own record of the trade. It gives the pool's exact price
    just before the swap, the fees, and what the pool paid out. We only use a record if the log shows that the right
    program wrote it, and it matches the pool's balances, the amounts and CoinGecko's listing.
 4. At the price before the swap, with no costs, the wallet's payment was worth a certain amount. The difference from what
@@ -44,7 +44,7 @@ data finds them in one call, with the pools and trading services each one used.
 | Dollar values | `/coins/{id}/market_chart/range` | Hourly prices of SOL and dollar stablecoins, using the one nearest the swap and never one more than 90 minutes away |
 | Token names | `/onchain/networks/solana/tokens/multi/{addresses}` | Symbols and names for the report, 50 at a time. Display only |
 
-We also tested CoinGecko's data against Solana. Its amounts matched the trading programs' records in 287 of 287 records
+We also tested CoinGecko's data against Solana. Its amounts matched the trading programs' records in 308 of 308 records
 in the final test. Its last price was close for major tokens but not for new ones, and on Orca its usual gap matched
 each pool's fee. Pages credit "Powered by CoinGecko API" next to the data.
 
@@ -52,8 +52,9 @@ each pool's fee. Pages credit "Powered by CoinGecko API" next to the data.
 
 - **Transactions:** every swap is read from Solana mainnet as a finalized transaction. The wallet's balance changes give
   what it really paid and received, including any fees that CoinGecko's amounts leave out.
-- **Trading programs' records:** PumpSwap (`pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA`) and Orca Whirlpools
-  (`whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc`) write a record of every trade in the transaction's log. We follow the
+- **Trading programs' records:** PumpSwap (`pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA`), pump.fun's launch curve
+  (`6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P`) and Orca Whirlpools (`whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc`)
+  write a record of every trade in the transaction's log. We follow the
   log to prove which program wrote each record, then check it against the pool's balances and the amounts.
 - **Token settings:** Token-2022 mints are read to see whether a token can charge a transfer fee.
 - **Network check:** every server must report Solana mainnet's genesis hash before it is used.
@@ -95,7 +96,8 @@ collected.
 
 ## Limits
 
-- Only PumpSwap and Orca pools can be measured for now. Swaps through other services are listed as not measured.
+- Only PumpSwap, Orca and pump.fun's launch curve can be measured for now, and pump.fun curves priced in a token other
+  than SOL are not read yet. Swaps through other services are listed as not measured.
 - The cost starts from the pool's price just before the swap, so a trade just before it is not counted.
 - Failed transactions are not included, because CoinGecko only lists swaps that went through.
 - A report covers up to 200 swap transactions, and swaps from the last 10 minutes are not included yet.
@@ -119,7 +121,7 @@ collected.
 - [solders](https://github.com/kevinheavey/solders), [FastAPI](https://fastapi.tiangolo.com),
   [Requests](https://requests.readthedocs.io) and [Uvicorn](https://www.uvicorn.org).
 
-Not connected to or endorsed by CoinGecko, PumpSwap or Orca. This is not financial or tax advice.
+Not connected to or endorsed by CoinGecko, pump.fun, PumpSwap or Orca. This is not financial or tax advice.
 
 ## License
 

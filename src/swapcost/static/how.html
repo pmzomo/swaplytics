@@ -30,7 +30,8 @@
   <dl class="defs">
     <div><dt><span class="key fees" aria-hidden="true"></span>Trading fees</dt>
       <dd>Every fee the pool's program took. On PumpSwap: the fee for the people who provide the pool's money, the
-        protocol fee, and the token creator's fee if there is one. On Orca: the pool's fee and the protocol fee.</dd></div>
+        protocol fee, and the token creator's fee if there is one. On Orca: the pool's fee and the protocol fee. On
+        pump.fun's launch curve: the protocol fee and the creator fee.</dd></div>
     <div><dt><span class="key impact" aria-hidden="true"></span>Price impact</dt>
       <dd>A pool's price gets worse as a swap gets bigger. This is the gap between the pool's price just before your
         swap and the average price your swap got, before fees.</dd></div>
@@ -84,6 +85,12 @@
   <p><strong>Orca</strong> writes a record called <code>Traded</code> for every trade. It includes the pool's price
     before and after the trade, and its two fees. The layout is in
     <a href="https://github.com/orca-so/whirlpools" rel="noopener">Orca's open source code</a>.</p>
+  <p><strong>pump.fun's launch curve</strong> is where new tokens trade before they move to PumpSwap. Its record,
+    <code>TradeEvent</code>, shows the curve's virtual SOL and token reserves just after the trade, so the trade's own
+    amounts give them just before. The pool address that CoinGecko gives is the curve itself, which pump.fun works out
+    from the token's address. The curve's token account must also hold exactly 206.9 million tokens more than the
+    record's "real" reserves: the part every curve keeps back for its move to PumpSwap. Curves priced in a token other
+    than SOL are not read yet. The layout is in pump.fun's public docs, in <code>idl/pump.json</code>.</p>
   <p>A swap that goes through several pools has a record for each one. We follow the pools from the token you paid to the
     token you received, and multiply their prices.</p>
 
@@ -102,7 +109,8 @@
   <h2 id="refused">When we do not give a number</h2>
   <p>We never guess. A swap is listed as "not measured", with the reason, when:</p>
   <ul>
-    <li>it used a trading service we cannot read yet. Today that is anything other than PumpSwap and Orca.</li>
+    <li>it used a trading service we cannot read yet. Today that is anything other than PumpSwap, Orca and pump.fun's
+      launch curve.</li>
     <li>the wallet did not pay one token and receive another. CoinGecko may list a trade whose other side went to a
       different wallet.</li>
     <li>it traded the same tokens both ways in one transaction, so it is not one swap.</li>
@@ -151,8 +159,8 @@
       moment.</li>
     <li><strong>Failed transactions.</strong> CoinGecko only lists swaps that went through, so the network fees of failed
       swaps are not shown.</li>
-    <li><strong>Other trading services.</strong> Swaps on pump.fun's own curve, Raydium, Meteora and others are listed as
-      not measured.</li>
+    <li><strong>Other trading services.</strong> Swaps on Raydium, Meteora and other services, and on pump.fun curves
+      priced in a token other than SOL, are listed as not measured.</li>
     <li><strong>Very busy wallets.</strong> A report covers up to 200 swap transactions, in the last 24 hours, 7 days or
       30 days. Swaps from the last 10 minutes are not included yet. Swaps older than a day are slower to read, because
       Solana's free public server gives about one old transaction a second.</li>
@@ -161,8 +169,8 @@
 
   <h2 id="tests">How we tested it</h2>
   <ul>
-    <li>Over 300 automated tests. We also broke 47 protections on purpose, one at a time, and the tests caught every
-      one. Two were only caught after we added tests for them.</li>
+    <li>Over 300 automated tests. We also broke 64 protections on purpose, one at a time, and the tests caught every
+      one. Three were only caught after we added tests for them.</li>
     <li>In our development sample, all 94 PumpSwap trades and all 96 Orca trades fit their records, and CoinGecko listed
       the same amounts for every one.</li>
     <li>For the final test, we wrote the rules down before collecting any data. The sample of 800 transactions comes from
@@ -175,10 +183,10 @@
       <thead><tr><th scope="col">Check</th><th scope="col">Result</th></tr></thead>
       <tbody>
         <tr><td>The pool's price before a swap equals its price after the previous trade, read from a different
-          transaction</td><td>147 of 147 exactly equal</td></tr>
-        <tr><td>CoinGecko and the records list the same amounts</td><td>287 of 287</td></tr>
-        <tr><td>Every cost adds up</td><td>151 of 151</td></tr>
-        <tr><td>Swaps measured</td><td>151 of 374 (40.4%)</td></tr>
+          transaction</td><td>159 of 159 exactly equal</td></tr>
+        <tr><td>CoinGecko and the records list the same amounts</td><td>308 of 308</td></tr>
+        <tr><td>Every cost adds up</td><td>165 of 165</td></tr>
+        <tr><td>Swaps measured</td><td>165 of 374 (44.1%), including 14 on pump.fun's launch curve</td></tr>
         <tr><td>Full 30 day reports for 5 wallets, each under 2 minutes</td><td>Yes, after we made reading old
           transactions faster: the slowest took 88 seconds</td></tr>
       </tbody>
@@ -196,7 +204,7 @@
 
 <footer class="wrap">
   <p>Swaps and prices from <a href="https://www.coingecko.com/en/api?utm_source=swaplytics&amp;utm_medium=referral" rel="noopener">CoinGecko API</a>. Amounts and exact pool prices from Solana.</p>
-  <p>Not connected to or endorsed by CoinGecko, PumpSwap or Orca. This is not financial advice.</p>
+  <p>Not connected to or endorsed by CoinGecko, pump.fun, PumpSwap or Orca. This is not financial advice.</p>
 </footer>
 </body>
 </html>

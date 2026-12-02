@@ -11,7 +11,21 @@ import pytest
 from solders.pubkey import Pubkey
 
 from swapcost.cost import NoPrice
-from swapcost.exact import BUY, ORCA, PUMPSWAP, SELL, TRADED, exact_price, read_fill, records, state_after
+from swapcost.exact import (
+    BUY,
+    CURVE_HELD_BACK,
+    ORCA,
+    PUMPFUN,
+    PUMPSWAP,
+    SELL,
+    TRADE,
+    TRADED,
+    curve_address,
+    exact_price,
+    read_fill,
+    records,
+    state_after,
+)
 from swapcost.swaps import SOL
 
 
@@ -372,3 +386,166 @@ def test_no_record_for_the_pool_means_no_numbers():
     assert state_after(tx(log(PUMPSWAP, buy(pool=OTHER_POOL))), POOL) is None
     assert state_after(tx(log(FAKE, buy())), POOL) is None
     assert state_after({'meta': {}}, POOL) is None
+
+
+# ------------------------------------------------------------------------------------- pump.fun's launch curve
+# Built field by field from the public layout (idl/pump.json in pump-fun/pump-public-docs), separately from the reader.
+CURVE = str(Pubkey.from_bytes(curve_address(bytes(Pubkey.from_string(TOKEN)))))
+# The curve prices as if it held 30 SOL and 1,073,000,000 tokens (6 decimals), as a new pump.fun curve does.
+VSOL, VTOK, RTOK = 30 * 10 ** 9, 1_073_000_000 * 10 ** 6, 793_100_000 * 10 ** 6
+
+
+def at_60_digits(work):
+    """The reader works to 60 significant digits, so expected prices are worked out the same way."""
+    with localcontext() as context:
+        context.prec = 60
+        return work()
+
+
+START = at_60_digits(lambda: D(VTOK) / VSOL * 1000)  # tokens for 1 SOL before any buy
+
+
+def curve_record(*, sol, tokens, buy, vsol, vtok, rtok, mint=TOKEN, fee_bps=95, fee=None, creator_bps=30,
+                 creator_fee=None, name='buy', cashback=0, shareholders=0, quote=None, quote_fee=0, block0=0,
+                 appended=0, stop_after=None):
+    """Every field in the public layout, in order. `stop_after` makes an older, shorter record."""
+    fee = ceil(sol, fee_bps) if fee is None else fee
+    creator_fee = ceil(sol, creator_bps) if creator_fee is None else creator_fee
+    fields = [('mint', bytes(Pubkey.from_string(mint))), ('sol', u(sol)), ('tokens', u(tokens)), ('buy', bytes([buy])),
+              ('user', bytes(32)), ('timestamp', u(1_790_000_000)), ('virtual sol', u(vsol)),
+              ('virtual tokens', u(vtok)), ('real sol', u(vsol - VSOL if vsol > VSOL else 0)), ('real tokens', u(rtok)),
+              ('fee recipient', bytes(32)), ('fee bps', u(fee_bps)), ('fee', u(fee)), ('creator', bytes(32)),
+              ('creator bps', u(creator_bps)), ('creator fee', u(creator_fee)), ('volume', bytes(1 + 8 * 4)),
+              ('name', u(len(name), 4) + name.encode()), ('mayhem', bytes(1)), ('cashback', u(0) + u(cashback)),
+              ('buyback', u(5000) + u(fee // 2)), ('shareholders', u(shareholders, 4) + bytes(34 * shareholders)),
+              ('quote mint', bytes(32) if quote is None else bytes(Pubkey.from_string(quote))),
+              ('quote numbers', u(sol) + u(vsol) + u(0) + u(0) + u(0) + u(0)), ('quote fee', u(quote_fee)),
+              ('block0', u(block0)), ('appended', bytes(appended))]
+    out = bytearray(TRADE)
+    for label, data in fields:
+        out += data
+        if label == stop_after:
+            break
+    return bytes(out)
+
+
+def curve_buy(sol=10 ** 9, *, vsol=VSOL, vtok=VTOK, rtok=RTOK, tokens=None, **changes):
+    tokens = vtok * sol // (vsol + sol) if tokens is None else tokens
+    fields = dict(sol=sol, tokens=tokens, buy=1, vsol=vsol + sol, vtok=vtok - tokens, rtok=rtok - tokens)
+    return curve_record(**{**fields, **changes})
+
+
+def curve_sell(tokens=10 ** 13, *, vsol=VSOL + 10 ** 9, vtok=VTOK, rtok=RTOK, sol=None, **changes):
+    sol = vsol * tokens // (vtok + tokens) if sol is None else sol
+    fields = dict(sol=sol, tokens=tokens, buy=0, vsol=vsol - sol, vtok=vtok + tokens, rtok=rtok + tokens, name='sell')
+    return curve_record(**{**fields, **changes})
+
+
+def curve_tx(raw, *, held_back=CURVE_HELD_BACK, program=PUMPFUN, owner=None, extra_rows=()):
+    """The curve's token account after the trade, as Solana shows it. The curve holds plain SOL, so SOL has none."""
+    rtok = int.from_bytes(raw[8 + 32 + 8 + 8 + 1 + 32 + 8 + 8 + 8 + 8:][:8], 'little')
+    row = {'accountIndex': 1, 'mint': TOKEN, 'owner': CURVE if owner is None else owner,
+           'uiTokenAmount': {'amount': str(rtok + held_back), 'decimals': 6}}
+    return {'meta': {'err': None, 'logMessages': log(program, raw), 'preTokenBalances': [],
+                     'postTokenBalances': [row, *extra_rows]}}
+
+
+def curve_refused(transaction, text, paid=SOL, received=TOKEN):
+    with pytest.raises(NoPrice, match=text):
+        read_fill(transaction, CURVE, paid, received)
+
+
+@pytest.mark.parametrize('sol', [10 ** 6, 10 ** 9, 50 * 10 ** 9])
+def test_a_pumpfun_buy_uses_the_price_before_the_swap(sol):
+    """The price must not depend on the size of the swap: 1 SOL is worth 35,766,666.67 tokens before any buy."""
+    assert exact_price(curve_tx(curve_buy(sol)), CURVE, SOL, TOKEN) == START
+
+
+def test_a_pumpfun_buy_pays_both_fees_on_top_of_the_sol_swapped():
+    fill = read_fill(curve_tx(curve_buy()), CURVE, SOL, TOKEN)
+    tokens = VTOK * 10 ** 9 // (VSOL + 10 ** 9)
+    assert (fill.given, fill.traded) == (D('1.0125'), D(1))      # 0.95% protocol fee and 0.30% creator fee
+    assert fill.gross == fill.out == D(tokens).scaleb(-6)
+    assert fill.listed == (D(1), D(tokens).scaleb(-6))           # CoinGecko lists the amounts before fees
+    assert fill.program == 'pump.fun'
+    assert fill.state_before == (VTOK, VSOL) and fill.state_after == (VTOK - tokens, VSOL + 10 ** 9)
+    with localcontext() as context:
+        context.prec = 60
+        assert fill.after == D(VTOK - tokens) / (VSOL + 10 ** 9) * 1000 < fill.price
+
+
+def test_a_pumpfun_sell_takes_both_fees_from_the_sol_out():
+    vsol = VSOL + 10 ** 9
+    fill = read_fill(curve_tx(curve_sell()), CURVE, TOKEN, SOL)
+    sol = vsol * 10 ** 13 // (VTOK + 10 ** 13)
+    assert fill.given == fill.traded == D(10_000_000)
+    assert fill.gross == D(sol).scaleb(-9) and fill.out == D(sol - ceil(sol, 95) - ceil(sol, 30)).scaleb(-9)
+    assert fill.listed == (D(10_000_000), D(sol).scaleb(-9))
+    assert fill.price == at_60_digits(lambda: D(vsol) / VTOK / 1000)
+    assert fill.state_before == (VTOK, vsol) and fill.state_after == (VTOK + 10 ** 13, vsol - sol)
+
+
+@pytest.mark.parametrize('stop_after', ['name', 'buyback', 'shareholders', 'quote mint', 'block0', None])
+def test_older_and_newer_pumpfun_records_are_read_from_the_start(stop_after):
+    raw = curve_buy(stop_after=stop_after, appended=0 if stop_after else 16)
+    assert exact_price(curve_tx(raw), CURVE, SOL, TOKEN) == START
+
+
+def test_shareholders_are_skipped_so_the_fields_after_them_are_read_right():
+    assert exact_price(curve_tx(curve_buy(shareholders=2)), CURVE, SOL, TOKEN) == START
+    curve_refused(curve_tx(curve_buy(shareholders=2, quote=key(11))), 'priced in a token other than SOL')
+
+
+@pytest.mark.parametrize('cut', [1, 9, 30])
+def test_a_pumpfun_record_cut_in_the_middle_of_a_field_is_refused(cut):
+    raw = curve_buy(stop_after='quote mint')
+    curve_refused(curve_tx(raw[:-cut]), 'too short')
+
+
+def test_a_curve_priced_in_another_token_is_refused_but_wrapped_sol_is_fine():
+    curve_refused(curve_tx(curve_buy(quote=key(11))), 'priced in a token other than SOL')
+    assert exact_price(curve_tx(curve_buy(quote=SOL)), CURVE, SOL, TOKEN) == START
+
+
+@pytest.mark.parametrize('change', [dict(cashback=1), dict(quote_fee=1), dict(block0=1)])
+def test_fees_or_refunds_we_cannot_read_yet_are_refused(change):
+    curve_refused(curve_tx(curve_buy(**change)), 'fee or refund')
+
+
+def test_the_curves_token_account_must_match_the_record():
+    curve_refused(curve_tx(curve_buy(), held_back=CURVE_HELD_BACK + 1), 'does not match the pool')
+    curve_refused(curve_tx(curve_buy(), owner=key(12)), 'does not match the pool')
+    twin = {'accountIndex': 2, 'mint': TOKEN, 'owner': CURVE, 'uiTokenAmount': {'amount': '5', 'decimals': 6}}
+    curve_refused(curve_tx(curve_buy(), extra_rows=[twin]), 'more than one account')
+
+
+@pytest.mark.parametrize('tokens', [VTOK * 10 ** 9 // (VSOL + 10 ** 9) + 10 ** 9,
+                                    VTOK * 10 ** 9 // (VSOL + 10 ** 9) // 2])
+def test_pumpfun_amounts_must_fit_the_curve(tokens):
+    """Rounding of up to 2 lamports is allowed, as for PumpSwap. At this price that is about 0.07 tokens."""
+    curve_refused(curve_tx(curve_buy(tokens=tokens)), 'does not agree')
+
+
+@pytest.mark.parametrize('change', [dict(fee=ceil(10 ** 9, 95) + 2), dict(creator_fee=0), dict(fee_bps=10_001)])
+def test_pumpfun_fees_must_match_their_rates(change):
+    curve_refused(curve_tx(curve_buy(**change)), 'fees cannot be used')
+
+
+def test_a_pumpfun_record_for_another_token_or_from_another_program_is_never_used():
+    curve_refused(curve_tx(curve_buy(mint=key(13))), 'exactly one')
+    curve_refused(curve_tx(curve_buy(), program=FAKE), 'exactly one')
+    curve_refused(curve_tx(curve_buy()), 'other direction', paid=TOKEN, received=SOL)
+    curve_refused(curve_tx(curve_sell()), 'other direction')
+
+
+def test_the_state_after_a_pumpfun_trade_is_the_next_trades_state_before():
+    first = curve_buy()
+    tokens = VTOK * 10 ** 9 // (VSOL + 10 ** 9)
+    later = curve_buy(10 ** 8, vsol=VSOL + 10 ** 9, vtok=VTOK - tokens, rtok=RTOK - tokens)
+    assert state_after(curve_tx(first), CURVE) == read_fill(curve_tx(later), CURVE, SOL, TOKEN).state_before
+    assert state_after(curve_tx(first), POOL) is None
+
+
+def test_a_pumpfun_sell_whose_fees_take_everything_is_refused():
+    """40,000 of the smallest token units pay out 1 lamport, and the two fees round up to 1 lamport each."""
+    curve_refused(curve_tx(curve_sell(40_000)), 'amounts cannot be used', paid=TOKEN, received=SOL)

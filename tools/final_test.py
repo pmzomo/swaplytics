@@ -4,6 +4,8 @@
     python tools/final_test.py check 1     check half 1
     python tools/final_test.py check 2     check half 2, only once the rules are final
     python tools/final_test.py speed       time full 30 day reports for wallets from half 1
+    python tools/final_test.py previous 1  find the earlier trades for pools the code can measure now but could not
+                                           when the sample was collected, such as pump.fun's curves (prints counts only)
 
 SAMPLE
 - Pools: CoinGecko's Solana pools on pages 2, 4, 5, 7, 8 and 9 (the first 5 of each), and Orca's pools on CoinGecko,
@@ -186,6 +188,37 @@ def collect() -> None:
     print('saved', taken, 'transactions in two halves. Half 2 is sealed until the rules are final.')
 
 
+def fill_previous(number: int) -> None:
+    """Check 1 needs the trade before each measured swap's pools. The sample was collected before pump.fun's curves
+    could be read, so their earlier trades were never looked up. This looks them up in the same way. It prints only
+    how many it looked for and found, never a result, so a sealed half stays sealed."""
+    path = FOLDER / f'half-{number}.json.gz'
+    with gzip.open(path, 'rt', encoding='utf-8') as file:
+        saved = json.load(file)
+    chain = Chain(SERVERS, Cache())
+    asked = found = 0
+    for item in saved['items']:
+        tx = item.get('data')
+        if not tx:
+            continue
+        try:
+            legs = [parse_leg({'attributes': a}) for a in item['legs']]
+        except ValueError:
+            continue
+        result = measure(tx, item['wallet'], legs, item.get('fees', {})) if legs else None
+        if not isinstance(result, Measured):
+            continue
+        previous = item.setdefault('previous', {})
+        for leg in result.legs:
+            if leg.pool not in previous:  # pools looked up before keep their answer, even if none was found
+                asked += 1
+                previous[leg.pool] = previous_state(chain, leg.pool, item['tx'])
+                found += previous[leg.pool] is not None
+    with gzip.open(path, 'wt', encoding='utf-8') as file:
+        json.dump(saved, file)
+    print(f'half {number}: looked for {asked} earlier trades and found {found}.')
+
+
 def check(number: int) -> dict[str, Any]:
     with gzip.open(FOLDER / f'half-{number}.json.gz', 'rt', encoding='utf-8') as file:
         items = json.load(file)['items']
@@ -288,6 +321,8 @@ def main() -> None:
         FOLDER.mkdir(parents=True, exist_ok=True)
         (FOLDER / f'results-half-{number}.json').write_text(json.dumps(results, indent=1), encoding='utf-8')
         print(json.dumps(results, indent=1))
+    elif command == ['previous'] and sys.argv[2:3] in (['1'], ['2']):
+        fill_previous(int(sys.argv[2]))
     elif command == ['speed']:
         results = speed()
         (FOLDER / 'results-speed.json').write_text(json.dumps(results, indent=1), encoding='utf-8')

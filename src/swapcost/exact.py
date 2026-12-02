@@ -16,6 +16,10 @@ Sources for the layouts:
   amount that its own trade was priced on.
 - Orca: the `Traded` record in github.com/orca-so/whirlpools (programs/whirlpool/src/events.rs). Its two fees are
   separate amounts, both taken from what was paid.
+- pump.fun's launch curve: the `TradeEvent` record in idl/pump.json in github.com/pump-fun/pump-public-docs, read from
+  the start. The curve prices on virtual SOL and virtual token reserves, and the record shows them after the trade. The
+  trader pays the protocol fee and the creator fee on top of the SOL amount. The buyback fee and holder rewards are
+  parts of those two, not extra. Only curves priced in SOL are read.
 
 Tested on 2 December 2026 with real trades: all 94 PumpSwap trades and all 96 Orca trades in our development sample
 agreed with their amounts, and CoinGecko listed the same amounts for every one of them.
@@ -27,6 +31,7 @@ import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
+from functools import lru_cache
 from typing import Any
 
 from solders.pubkey import Pubkey
@@ -35,7 +40,9 @@ from .cost import NoPrice
 
 PUMPSWAP = 'pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA'
 ORCA = 'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc'
-NAMES = {PUMPSWAP: 'PumpSwap', ORCA: 'Orca'}
+PUMPFUN = '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P'
+NAMES = {PUMPSWAP: 'PumpSwap', ORCA: 'Orca', PUMPFUN: 'pump.fun'}
+WSOL = 'So11111111111111111111111111111111111111112'
 PRECISION = 60  # enough for Orca's 39 digit prices, and for several prices multiplied together
 
 
@@ -44,6 +51,10 @@ def _event(name: str) -> bytes:
 
 
 BUY, SELL, TRADED = _event('BuyEvent'), _event('SellEvent'), _event('Traded')
+TRADE = _event('TradeEvent')  # pump.fun's launch curve
+# A pump.fun curve's token account always holds this many more tokens than the "real" reserves in its record: the part
+# kept back for its move to PumpSwap. Checked on 2 December 2026 with 28 of 28 real records.
+CURVE_HELD_BACK = 206_900_000 * 10 ** 6
 PUMP_POOL = 120  # where the pool's address starts in a PumpSwap record
 SLACK = 2        # whole units that rounding can move an amount by
 
@@ -181,6 +192,82 @@ def _pump(raw: bytes, held: dict[str, int], paid: str, received: str, decimals: 
     return _fill('PumpSwap', price, after, units, listed, paid, received, decimals, (base, effective), state_after)
 
 
+@lru_cache(maxsize=4096)
+def curve_address(mint: bytes) -> bytes:
+    """The address of a token's pump.fun launch curve. Only pump.fun can create an account at this address."""
+    return bytes(Pubkey.find_program_address([b'bonding-curve', mint], Pubkey.from_string(PUMPFUN))[0])
+
+
+def _curve_numbers(raw: bytes) -> dict[str, Any]:
+    """The parts of a pump.fun TradeEvent that we use. Newer records add fields at the end, so later ones may be
+    missing, and fields after the last one we know are allowed."""
+    c = _Cursor(raw, 8)
+    found: dict[str, Any] = {'mint': c.take(32), 'sol': c.number(), 'tokens': c.number(), 'buy': c.number(1)}
+    c.take(32 + 8)  # user, timestamp
+    for name in ('vsol', 'vtok', 'rsol', 'rtok'):
+        found[name] = c.number()
+    c.take(32)  # fee recipient
+    found['fee_bps'], found['fee'] = c.number(), c.number()
+    c.take(32)  # creator
+    found['creator_bps'], found['creator_fee'] = c.number(), c.number()
+    c.take(1 + 8 * 4)  # volume tracking
+    c.text()  # the instruction's name
+
+    def later(size: int) -> int:
+        return c.number(size) if c.left else 0
+
+    later(1)  # mayhem mode
+    later(8)  # cashback rate
+    found['cashback'] = later(8)
+    later(8)  # buyback rate
+    later(8)  # buyback fee: part of the protocol fee
+    if c.left:
+        c.take(34 * c.number(4))  # shareholders
+    found['quote'] = c.take(32) if c.left else bytes(32)
+    for _ in range(6):  # quote amount, virtual and real quote reserves, holder rewards rate and amount, unclaimed fee
+        later(8)
+    found['quote_fee'], found['block0'] = later(8), later(8)
+    return found
+
+
+def _curve(raw: bytes, after: dict[str, int], paid: str, received: str, decimals: dict[str, int]) -> Fill:
+    n = _curve_numbers(raw)
+    mint = str(Pubkey.from_bytes(n['mint']))
+    if n['quote'] not in (bytes(32), bytes(Pubkey.from_string(WSOL))):
+        raise NoPrice('This pump.fun curve is priced in a token other than SOL, which we cannot read yet.')
+    if n['cashback'] or n['quote_fee'] or n['block0']:
+        raise NoPrice('The trade record has a fee or refund that we cannot read yet.')
+    buy = n['buy']
+    if buy > 1 or (paid, received) != ((WSOL, mint) if buy else (mint, WSOL)):
+        raise NoPrice('The trade record is for a swap in the other direction.')
+    sol, tokens, sol_after, tokens_after = n['sol'], n['tokens'], n['vsol'], n['vtok']
+    if buy:
+        sol_before, tokens_before = sol_after - sol, tokens_after + tokens
+    else:
+        sol_before, tokens_before = sol_after + sol, tokens_after - tokens
+    if min(sol, tokens, sol_before, tokens_before, sol_after, tokens_after) <= 0:
+        raise NoPrice('The trade record\'s amounts cannot be used.')
+    if after.get(mint) != n['rtok'] + CURVE_HELD_BACK:
+        raise NoPrice('The trade record does not match the pool\'s balances.')
+    # The curve keeps virtual SOL x virtual tokens the same, apart from rounding to whole units.
+    if abs(sol_after * tokens_after - sol_before * tokens_before) > SLACK * max(sol_after, tokens_after):
+        raise NoPrice('The trade record does not agree with the amounts traded.')
+    for bps, fee in ((n['fee_bps'], n['fee']), (n['creator_bps'], n['creator_fee'])):
+        if not 0 <= bps <= 10_000 or abs(fee - -(-sol * bps // 10_000)) > 1:
+            raise NoPrice('The trade record\'s fees cannot be used.')
+    fees = n['fee'] + n['creator_fee']
+    if buy:
+        units, listed = (sol + fees, sol, tokens, tokens), (sol, tokens)
+        price, later_price = Decimal(tokens_before) / sol_before, Decimal(tokens_after) / sol_after
+    else:
+        if sol <= fees:
+            raise NoPrice('The trade record\'s amounts cannot be used.')
+        units, listed = (tokens, tokens, sol, sol - fees), (tokens, sol)
+        price, later_price = Decimal(sol_before) / tokens_before, Decimal(sol_after) / tokens_after
+    return _fill('pump.fun', price, later_price, units, listed, paid, received, decimals,
+                 (tokens_before, sol_before), (tokens_after, sol_after))
+
+
 def _orca(raw: bytes, paid: str, received: str, decimals: dict[str, int]) -> Fill:
     c = _Cursor(raw, 40)
     direction = c.number(1)
@@ -232,6 +319,9 @@ def state_after(tx: dict[str, Any], pool: str) -> tuple[int, ...] | None:
             last = (base - amount, effective + with_lp) if buy else (base + amount, effective - with_lp)
         elif program == ORCA and raw[:8] == TRADED and raw[8:40] == address:
             last = (_Cursor(raw, 57).number(16),)
+        elif program == PUMPFUN and raw[:8] == TRADE and curve_address(raw[8:40]) == address:
+            numbers = _curve_numbers(raw)
+            last = (numbers['vtok'], numbers['vsol'])
     return last
 
 
@@ -244,19 +334,21 @@ def read_fill(tx: dict[str, Any], pool: str, paid: str, received: str) -> Fill:
     found = []
     for program, raw in records(meta['logMessages']):
         pump = program == PUMPSWAP and raw[:8] in (BUY, SELL) and raw[PUMP_POOL:PUMP_POOL + 32] == address
-        if pump or (program == ORCA and raw[:8] == TRADED and raw[8:40] == address):
+        curve = program == PUMPFUN and raw[:8] == TRADE and len(raw) >= 40 and curve_address(raw[8:40]) == address
+        if pump or curve or (program == ORCA and raw[:8] == TRADED and raw[8:40] == address):
             found.append((program, raw))
     if len(found) != 1:
         raise NoPrice('There is not exactly one trade record for this pool.')
-    decimals: dict[str, int] = {}
+    decimals: dict[str, int] = {WSOL: 9}  # a pump.fun curve holds plain SOL, so SOL may have no token account here
     held: dict[str, int] = {}
-    for name in ('preTokenBalances', 'postTokenBalances'):
+    after: dict[str, int] = {}
+    for name, balances in (('preTokenBalances', held), ('postTokenBalances', after)):
         for row in meta.get(name) or []:
             decimals[row['mint']] = int(row['uiTokenAmount']['decimals'])
-            if name == 'preTokenBalances' and row.get('owner') == pool:
-                if row['mint'] in held:
+            if row.get('owner') == pool:
+                if row['mint'] in balances:
                     raise NoPrice('The pool has more than one account for the same token.')
-                held[row['mint']] = int(row['uiTokenAmount']['amount'])
+                balances[row['mint']] = int(row['uiTokenAmount']['amount'])
     if paid == received or paid not in decimals or received not in decimals:
         raise NoPrice('The transaction does not show both tokens.')
     program, raw = found[0]
@@ -264,6 +356,8 @@ def read_fill(tx: dict[str, Any], pool: str, paid: str, received: str) -> Fill:
         context.prec = PRECISION
         if program == PUMPSWAP:
             return _pump(raw, held, paid, received, decimals)
+        if program == PUMPFUN:
+            return _curve(raw, after, paid, received, decimals)
         return _orca(raw, paid, received, decimals)
 
 

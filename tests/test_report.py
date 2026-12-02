@@ -5,11 +5,29 @@ from decimal import Decimal as D
 import pytest
 
 from swapcost import report
+from swapcost.exact import CURVE_HELD_BACK, PUMPFUN
 from swapcost.gecko import Leg, Token, TooMany
 from swapcost.report import Measured, ReportError, Skipped, Stopped, build, measure, route, together
 from swapcost.swaps import SOL
 
-from .test_exact import EFFECTIVE, POOL, PUMPSWAP, TOKEN, TOKENS, VAULT, buy, ceil, key, log, orca
+from .test_exact import (
+    CURVE,
+    EFFECTIVE,
+    POOL,
+    PUMPSWAP,
+    RTOK,
+    TOKEN,
+    TOKENS,
+    VAULT,
+    VSOL,
+    VTOK,
+    buy,
+    ceil,
+    curve_buy,
+    key,
+    log,
+    orca,
+)
 from .test_swaps import NEW_PROGRAM, Tx
 
 WALLET, OTHER = key(42), key(43)
@@ -41,6 +59,23 @@ def legs(cost_quote=10 ** 9, **changes):
     fields = dict(tx='sig', time=T, pool=POOL, dex='pumpswap', paid=SOL, received=TOKEN,
                   paid_amount=D(with_lp).scaleb(-9), received_amount=D(out).scaleb(-6))
     return [Leg(**{**fields, **changes})]
+
+
+def curve_buy_tx(sol=10 ** 9, *, app_fee=0):
+    """A wallet buys a new token on its pump.fun launch curve with plain SOL."""
+    fees, tokens = ceil(sol, 95) + ceil(sol, 30), VTOK * sol // (VSOL + sol)
+    tx = Tx(payer=WALLET, signers=(WALLET,)).lamports(WALLET, -sol - fees - app_fee).lamports(CURVE, sol)
+    tx.lamports('fees', fees).token(CURVE, TOKEN, RTOK + CURVE_HELD_BACK, RTOK - tokens + CURVE_HELD_BACK)
+    tx.token(WALLET, TOKEN, 0, tokens)
+    if app_fee:
+        tx.lamports('app', app_fee).transfer(WALLET, 'app', app_fee, main=False)
+    built = tx.build()
+    built['meta']['logMessages'] = log(PUMPFUN, curve_buy(sol))
+    return built
+
+
+def curve_legs(sol=10 ** 9):
+    return [Leg('sig', T, CURVE, 'pump-fun', SOL, TOKEN, D(sol).scaleb(-9), D(VTOK * sol // (VSOL + sol)).scaleb(-6))]
 
 
 def leg(paid, received, pool, dex='orca'):
@@ -79,6 +114,17 @@ def test_a_pumpswap_buy_is_measured_with_parts_that_add_up():
 def test_an_app_fee_inside_the_swap_is_another_cost():
     result = measure(buy_tx(app_fee=10_000_000), WALLET, legs(), {})
     assert result.parts.other == D(100) and result.parts.fees == D(120)
+
+
+def test_a_pumpfun_launch_curve_buy_is_measured_with_both_fees():
+    result = measure(curve_buy_tx(), WALLET, curve_legs(), {})
+    assert isinstance(result, Measured) and result.fills[0].program == 'pump.fun'
+    parts = result.parts
+    assert parts.other == 0
+    assert abs(parts.share(parts.fees) - D('0.0125') / D('1.0125')) < D('1e-15')  # 1.25% on top of what was swapped
+    assert parts.impact > 0
+    app = measure(curve_buy_tx(app_fee=10 ** 7), WALLET, curve_legs(), {})
+    assert app.parts.other > 0 and app.parts.fees == parts.fees  # an app's fee is never counted as pump.fun's
 
 
 @pytest.mark.parametrize('changes, reason', [
