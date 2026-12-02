@@ -353,7 +353,7 @@ sealed until the rules are final.
 | 2. CoinGecko and the records agree | 308 records read, and none differ | **Yes** |
 | 3. Every cost adds up | 165 of 165 | **Yes** |
 | 4. Coverage | 165 of 374 measured (44.1%), using 146 PumpSwap pools, 14 pump.fun curves and 8 Orca pools, on 16 different days | Reported |
-| 5. Speed | First run failed: one report took 218.5 seconds. After the changes in section 11, the second run took 9.4, 19.5, 88.4, 14.5 and 4.7 seconds | **Yes**, on the second run |
+| 5. Speed | First run failed: one report took 218.5 seconds. After the changes in section 11, the second run took 9.4, 19.5, 88.4, 14.5 and 4.7 seconds. With pump.fun's curve added, a third run took 10.7, 22.7, 84.4, 13.6 and 4.9 seconds | **Yes**, on the second and third runs |
 
 These include pump.fun's launch curve, added after the first check. Before it, the same half had 151 swaps measured, and
 all 147 comparisons in check 1 were exactly equal. The earlier trades for the new curves were found with
