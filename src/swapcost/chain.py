@@ -76,10 +76,11 @@ class Chain:
 
     def _call(self, use: Callable[[Any], Any], avoid: Iterable[Any] = ()) -> tuple[Any, Any]:
         """Send the request to the server that is free first. Returns (the server, its answer)."""
-        avoid = list(avoid)
+        avoid, refused = list(avoid), []
         for attempt in range(TRIES):
-            rpc, pace = min((s for s in self.servers if s[0] not in avoid), default=None,
-                            key=lambda s: s[1].next_free()) or min(self.servers, key=lambda s: s[1].next_free())
+            choices = [s for s in self.servers if s[0] not in refused]
+            rpc, pace = min((s for s in choices if s[0] not in avoid), default=None,
+                            key=lambda s: s[1].next_free()) or min(choices, key=lambda s: s[1].next_free())
             pace.wait()
             try:
                 return rpc, use(rpc)
@@ -87,7 +88,11 @@ class Chain:
                 busy = exc.transient or exc.code in {-32004, -32005, -32014, -32016, -32019, -32603} \
                     or 'try again' in str(exc).lower()
                 if not busy:
-                    raise ChainError('Solana refused this request.') from exc
+                    # One server may not keep old history, or may limit a request, so ask the others first.
+                    refused.append(rpc)
+                    if len(refused) == len(self.servers):
+                        raise ChainError('Solana refused this request.') from exc
+                    continue
                 pace.pause(min(2 ** attempt, 10))
         raise ChainError('Solana\'s public servers are busy. Please try again in a few minutes.')
 

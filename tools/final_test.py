@@ -78,9 +78,12 @@ def pools(gecko: Gecko) -> list[str]:
 
 
 def previous_state(chain: Chain, pool: str, signature: str) -> tuple[str, list[int]] | None:
-    """The pool's numbers after the latest earlier transaction that traded in it."""
-    _, rows = chain._call(lambda r: r.signatures_for_address(pool, limit=LOOK_BACK, before=signature,
-                                                             commitment='finalized'))
+    """The pool's numbers after the latest earlier transaction that traded in it. None if it cannot be found."""
+    try:
+        _, rows = chain._call(lambda r: r.signatures_for_address(pool, limit=LOOK_BACK, before=signature,
+                                                                 commitment='finalized'))
+    except ChainError:
+        return None
     read = 0
     for row in rows or []:
         if row.get('err') is not None:
@@ -88,7 +91,10 @@ def previous_state(chain: Chain, pool: str, signature: str) -> tuple[str, list[i
         if read >= READ_BACK:
             break
         read += 1
-        tx = chain.transaction(row['signature'])
+        try:
+            tx = chain.transaction(row['signature'])
+        except ChainError:
+            continue
         state = state_after(tx, pool) if tx else None
         if state is not None:
             return row['signature'], list(state)
@@ -135,7 +141,10 @@ def collect() -> None:
             if tx:
                 got = read_swap(tx, wallet)
                 mints = got.mints_2022 if isinstance(got, Swap) else ()
-                item['fees'] = chain.may_charge_fee(mints) if mints else {}
+                try:
+                    item['fees'] = chain.may_charge_fee(mints) if mints else {}
+                except ChainError:
+                    item['fees'] = {}
                 try:
                     legs = [parse_leg({'attributes': a}) for a in by_tx[signature]]
                 except ValueError:

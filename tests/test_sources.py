@@ -329,6 +329,18 @@ def test_a_busy_server_does_not_slow_down_the_other():
     assert solana.transaction(SIGS[0]) is not None and calm.calls == [SIGS[0]]
 
 
+def test_a_server_that_refuses_is_not_the_last_word():
+    """Found with real data: one server refused a request for old history that the other could answer."""
+    refuses, answers = Rpc(), Rpc({SIGS[0]: full(wallet_buy())})
+    refuses.errors = [RpcError('history is not available from this node', code=-32011)]
+    assert chain(refuses, answers).transaction(SIGS[0]) is not None
+    both = Rpc(), Rpc()
+    for rpc in both:
+        rpc.errors = [RpcError('invalid params', code=-32602)]
+    with pytest.raises(ChainError, match='refused'):
+        chain(*both).transaction(SIGS[0])
+
+
 def test_the_network_must_be_mainnet():
     rpc = Rpc()
     chain(rpc).check_network()
