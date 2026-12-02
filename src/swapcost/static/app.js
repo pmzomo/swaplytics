@@ -1,5 +1,5 @@
 // SwapReceipt. Everything from CoinGecko or Solana is shown with textContent, never as HTML.
-import { amount, cell, dollars, fixed, percent, placesFor, shares, short, when } from './format.js';
+import { amount, cell, dollars, dollarsAtLeast, fixed, percent, placesFor, price, shares, short, when } from './format.js';
 
 const SOL = 'So11111111111111111111111111111111111111112';
 const PARTS = [
@@ -7,11 +7,13 @@ const PARTS = [
   ['impact', 'Price impact', 'How much your own swaps moved the price'],
   ['other', 'Other costs', 'Taken on the way to or from the pools, such as an app\'s fee'],
 ];
-const EXTRAS = [
-  ['network_fee', 'Network fees', 'Paid to Solana for each transaction'],
-  ['tip', 'Tips', 'Paid so a transaction goes through faster'],
-  ['deposits', 'Deposits for accounts you do not own', 'Usually paid once, when an account is opened'],
-  ['sent_apart', 'SOL sent to other accounts', 'Often an app\'s fee, but it could be a payment'],
+const EXTRAS = [ // name, title, explanation, and the words used inside a sentence
+  ['network_fee', 'Network fees', 'Paid to Solana for each transaction', 'network fee'],
+  ['tip', 'Tips', 'Paid so a transaction goes through faster', 'tip'],
+  ['deposits', 'Deposits for accounts you do not own', 'Usually paid once, when an account is opened',
+    'deposits for accounts you do not own'],
+  ['sent_apart', 'SOL sent to other accounts', 'Often an app\'s fee, but it could be a payment',
+    'SOL sent to other accounts'],
 ];
 const STEPS = ['trades', 'transactions', 'dollars'];
 const PERIODS = { 1: 'the last 24 hours', 7: 'the last 7 days', 30: 'the last 30 days' };
@@ -218,7 +220,8 @@ function swapRow(row) {
       el('div', {}, el('strong', {}, title), row.check.fast && el('span', { class: 'tag' }, 'Price moving fast'),
         el('div', { class: 'hint' }, `${when(row.time)} · ${services}`)),
       el('div', { class: 'cost' },
-        el('strong', { class: 'num' }, row.usd ? dollars(row.usd.total) : percent(row.share.total)),
+        el('strong', { class: 'num' }, row.usd ? dollarsAtLeast(row.usd.total, Number(row.cost.total) > 0)
+          : percent(row.share.total)),
         el('span', { class: 'muted small' }, row.usd ? `${percent(row.share.total)} of ${dollars(row.usd.value)}` : 'no dollar value'))),
     bar(row.share, 'How this swap\'s cost splits'),
     el('details', {}, el('summary', {}, 'How this was worked out'), working(row)));
@@ -228,7 +231,7 @@ function working(row) {
   const got = token(row.received.mint);
   const places = placesFor(row.expected, 8);
   const lines = row.pools.map((pool) => el('p', {}, `Just before your swap, the ${pool.service} pool's own record `
-    + `gives its price as ${amount(pool.price)} ${token(pool.received)} for 1 ${token(pool.paid)}.`));
+    + `gives its price as ${price(pool.price, token(pool.paid), token(pool.received))}.`));
   lines.push(el('p', {}, `At ${row.pools.length > 1 ? 'those prices' : 'that price'}, with no costs, the `
     + `${amount(row.paid.amount)} ${token(row.paid.mint)} you paid was worth ${fixed(row.expected, places)} ${got}. `
     + `You received ${fixed(row.received.amount, places)} ${got}. The difference is the cost:`));
@@ -236,13 +239,15 @@ function working(row) {
     ...PARTS.map(([name, title]) => el('li', {},
       el('span', { class: `key ${name}`, 'aria-hidden': 'true' }), el('span', {}, title),
       el('span', { class: 'num' }, `${fixed(row.cost[name], places)} ${got}`),
-      el('span', { class: 'share num' }, row.usd ? dollars(row.usd[name]) : percent(row.share[name])))),
+      el('span', { class: 'share num' }, row.usd ? dollarsAtLeast(row.usd[name], Number(row.cost[name]) > 0)
+        : percent(row.share[name])))),
     el('li', { class: 'total' }, el('span'), el('span', {}, 'Cost'),
       el('span', { class: 'num' }, `${fixed(row.cost.total, places)} ${got}`),
-      el('span', { class: 'share num' }, row.usd ? dollars(row.usd.total) : percent(row.share.total)))));
+      el('span', { class: 'share num' }, row.usd ? dollarsAtLeast(row.usd.total, Number(row.cost.total) > 0)
+        : percent(row.share.total)))));
   const extras = EXTRAS.filter(([name]) => Number(row.extras[name]) > 0)
-    .map(([name, title]) => `${title.toLowerCase()} ${amount(row.extras[name])} SOL`
-      + (row.usd ? ` (${dollars(row.usd[name])})` : ''));
+    .map(([name, , , words]) => `${words} ${amount(row.extras[name])} SOL`
+      + (row.usd ? ` (${dollarsAtLeast(row.usd[name], true)})` : ''));
   if (extras.length) lines.push(el('p', {}, `Also paid in this transaction: ${extras.join('; ')}.`));
   if (row.check.gap !== null) {
     const gap = Number(row.check.gap);

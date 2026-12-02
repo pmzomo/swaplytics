@@ -165,6 +165,7 @@ We never guess. A swap that cannot be measured is listed with its reason, and ne
 | Failed | The transaction failed, so nothing was swapped |
 | Unsupported | It used a trading service we cannot read yet (anything but PumpSwap and Orca) |
 | Token fee | A Token-2022 token has any transfer fee setting, or we cannot tell |
+| Both ways | It traded the same tokens both ways in one transaction, so it is not one swap |
 | Route | The pools do not form one path from the token paid to the token received |
 | Record | No usable record, or it failed one of the checks in section 5 |
 | CoinGecko differs | CoinGecko and the pool's record list different amounts |
@@ -212,10 +213,18 @@ CoinGecko's price is the last trade's price, including that trade's fee.
 
 ## 10. Speed
 
-A 30 day report for a busy wallet reads up to 200 transactions. Solana's public server refused about half of our
-requests even at 2 a second, so we read from two servers at once: PublicNode at up to 5 requests a second, and Solana's
-public server at up to 2. When one server says it does not have a transaction, or refuses a request, we ask the other.
-Every server must report Solana mainnet's genesis hash before we use it.
+A 30 day report for a busy wallet reads up to 200 transactions from Solana, and free servers make that slow:
+
+- **PublicNode** answers quickly (30 of 30 requests at 8 a second), but only keeps about the last day of transactions.
+  For older ones it says they do not exist. In one wallet's 30 days, it had 4 of 35.
+- **Solana's own public server** keeps every transaction, but after 15 to 20 quick requests it refuses with "HTTP 429"
+  and asks us to wait 10 seconds. It gives about one old transaction a second.
+- **Every other free server we tried** (on 2 December 2026) needed an API key, refused, or did not answer.
+
+So the report asks PublicNode first, then Solana's own server, at most once a second, and leaves a server alone for the
+10 seconds it asks for after a refusal. Transactions through a service we cannot read are never read from Solana,
+because they can never be measured. Every server must report Solana mainnet's genesis hash before we use it. A server
+with an API key can be added in `SOLANA_RPC_URLS`, and makes reports much faster.
 
 Copies of public data are kept, so later reports are faster: transactions and CoinGecko's candles for 30 days, whether
 a token can charge a transfer fee for up to a year (a day if it can), token names for a day, dollar prices for 10
@@ -295,7 +304,36 @@ sealed until the rules are final.
 5. **Speed:** full 30 day reports for the first 5 wallets in the first half with at most 200 transactions. Pass: each
    under 120 seconds.
 
-FINAL_TEST_RESULTS
+**Results for the first half, 2 December 2026.** The collection found 769 transactions from 197 wallets (fewer than
+800, because the wallets ran out). The first half has 374 of them.
+
+| Check | Result | Pass |
+|---|---|---|
+| 1. Price before equals the price after the previous trade | 147 comparisons, and all 147 were exactly equal. For 6 pools, no earlier trade could be found | **Yes** |
+| 2. CoinGecko and the records agree | 287 records read, and none differ | **Yes** |
+| 3. Every cost adds up | 151 of 151 | **Yes** |
+| 4. Coverage | 151 of 374 measured (40.4%), using 145 PumpSwap pools and 8 Orca pools, on 14 different days | Reported |
+| 5. Speed | First run failed: one report took 218.5 seconds. After the changes in section 10, the second run took 9.4, 19.5, 88.4, 14.5 and 4.7 seconds | **Yes**, on the second run |
+
+Check 1 is the strongest: a pool's numbers just before our swap matched, exactly, the numbers just after the previous
+trade in that pool, read from a different transaction and with no CoinGecko data.
+
+Why the other 223 transactions in the first half were not measured:
+
+| Reason | Transactions |
+|---|---:|
+| CoinGecko lists a trade, but the wallet did not pay one token and receive another | 56 |
+| A service we cannot read yet | 51 |
+| Money was also sent to or from the wallet separately | 31 |
+| It traded the same tokens both ways in one transaction | 27 |
+| An account deposit was paid by one wallet and returned to another | 26 |
+| The pools do not form one path from the token paid to the token received | 23 |
+| Another account was opened or closed | 6 |
+| SOL moved as well as two tokens, too small to measure, or tokens created or destroyed | 3 |
+
+We looked at the first half to understand these. "Both ways" used to be counted under "the pools do not form one path";
+it now has its own reason, which changes no result. **The second half stays sealed** until the last day for new
+features, so that it tests the final code.
 
 ## 13. Mistakes we found and fixed
 
@@ -317,6 +355,10 @@ We kept a record of every mistake, because each one changed a rule.
   elsewhere is now refused.
 - **Slow reports.** A 30 day report took 166 seconds, because Solana's public server refused about half of our requests.
   With two servers, and asking the other when one refuses or says it is missing, the same report took 29 seconds.
+- **Free servers do not keep old transactions.** The first speed test failed: a 30 day report took 218.5 seconds,
+  because PublicNode only keeps about a day of transactions, so almost every one came from Solana's own server, which
+  refused most quick requests. We now ask it at most once a second, wait the 10 seconds it asks for after a refusal,
+  and never read transactions through services we cannot measure. The same report then took 88.4 seconds.
 - **The final test's collection crashed twice**, before anything was saved, so no results were seen. The first time, a
   server refused a request for older history that the other server could answer. The second time, an earlier
   transaction's log had been cut short. If an earlier transaction cannot be read, we cannot tell whether it traded in

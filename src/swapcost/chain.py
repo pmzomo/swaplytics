@@ -11,10 +11,13 @@ from .pace import Pace
 from .swaps import may_charge_transfer_fee
 
 MAINNET = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d'
-# Free public servers and how many calls a second to send each one. Measured on 2 December 2026: Solana's own server
-# refused about half of our requests even at 2 a second, while PublicNode answered 30 of 30 at 8 a second. PublicNode
-# sometimes says that a real transaction does not exist, so the other server is always asked as well.
-SERVERS = (('https://solana-rpc.publicnode.com', 5.0), ('https://api.mainnet-beta.solana.com', 2.0))
+# Free public servers and how many calls a second to send each one. Measured on 2 December 2026: PublicNode answered 30
+# of 30 at 8 a second, but only keeps about the last day of transactions and says older ones do not exist, so the
+# other server is always asked as well. Solana's own server keeps them all, but refuses with "HTTP 429" and
+# "Retry-After: 10" after 15 to 20 quick requests, so it gives about one old transaction a second. Every other free
+# server we tried needs an API key. A server with an API key can be added in SOLANA_RPC_URLS.
+SERVERS = (('https://solana-rpc.publicnode.com', 5.0), ('https://api.mainnet-beta.solana.com', 1.0))
+LIMITED = 10  # seconds to leave a server alone after it says "too many requests", as Solana's own server asks
 BATCH = 10  # PublicNode allows at most 10 accounts in one request
 TRIES = 6
 DAY = 86_400
@@ -93,7 +96,7 @@ class Chain:
                     if len(refused) == len(self.servers):
                         raise ChainError('Solana refused this request.') from exc
                     continue
-                pace.pause(min(2 ** attempt, 10))
+                pace.pause(LIMITED if 'HTTP 429' in str(exc) else min(2 ** attempt, 10))
         raise ChainError('Solana\'s public servers are busy. Please try again in a few minutes.')
 
     def check_network(self) -> None:

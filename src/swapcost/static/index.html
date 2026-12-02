@@ -49,13 +49,15 @@
       <li data-step="transactions">Reading each swap on Solana <span id="count"></span></li>
       <li data-step="dollars">Adding dollar values from CoinGecko</li>
     </ol>
+    <p class="hint">Swaps older than a day take longer: Solana's free public server gives about one old transaction a
+      second. Keep this page open, or the report stops.</p>
     <button type="button" class="button quiet" id="cancel">Stop</button>
   </section>
 
   <section id="result" hidden>
     <div class="card receipt">
       <p class="eyebrow" id="period"></p>
-      <h2 class="hero num" id="total" tabindex="-1"></h2>
+      <h2 class="hero" id="total" tabindex="-1"></h2>
       <p class="muted" id="total-sub"></p>
       <div class="bar" id="total-bar" role="img"></div>
       <ul class="lines" id="parts"></ul>

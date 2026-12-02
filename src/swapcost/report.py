@@ -38,6 +38,7 @@ REASONS = {
     'unreadable': 'CoinGecko listed a trade that we could not read.',
     'not_found': 'Solana could not show this transaction now. Please try again later.',
     'route': 'We could not follow the pools from the token paid to the token received.',
+    'both_ways': 'It traded the same tokens both ways in one transaction, so it is not one swap.',
     'unsupported': 'It used a trading service we cannot read yet.',
     'record': 'The pool\'s trade record could not be used.',
     'coingecko_differs': 'CoinGecko and the pool\'s trade record show different amounts.',
@@ -95,6 +96,9 @@ def measure(tx: dict[str, Any], wallet: str, legs: list[Leg], fee_settings: dict
     got = read_swap(tx, wallet)
     if isinstance(got, NotMeasured):
         return Skipped(signature, got.time or when, got.reason)
+    directions = {(leg.paid, leg.received) for leg in legs}
+    if any((received, paid) in directions for paid, received in directions):
+        return Skipped(signature, got.time, 'both_ways')
     try:
         order = route(legs, got.paid_mint, got.received_mint)
     except NoPrice:
@@ -213,7 +217,10 @@ def build(gecko: Gecko, chain: Chain, wallet: str, days: int, *, now: float | No
     if len(set(by_tx) | unreadable) > MAX_TRANSACTIONS:
         raise ReportError(f'This wallet made more than {MAX_TRANSACTIONS} swaps in this period. Choose a shorter one.')
     chain.check_network()
-    readable = [tx for tx in by_tx if tx not in unreadable]
+    # A transaction through a service we cannot read can never be measured, so it is not read from Solana at all.
+    # Old transactions are slow to read from free servers, so this makes busy reports faster.
+    cannot = {tx: sorted({leg.dex for leg in by_tx[tx] if leg.dex not in SERVICES}) for tx in by_tx}
+    readable = [tx for tx in by_tx if tx not in unreadable and not cannot[tx]]
     total, done = len(readable), 0
     progress('transactions', 0, total)
 
@@ -240,6 +247,8 @@ def build(gecko: Gecko, chain: Chain, wallet: str, days: int, *, now: float | No
 
     results: list[Measured | Skipped] = [Skipped(tx, by_tx[tx][0].time if tx in by_tx else None, 'unreadable')
                                          for tx in sorted(unreadable)]
+    results += [Skipped(tx, by_tx[tx][0].time, 'unsupported', ', '.join(cannot[tx]))
+                for tx in by_tx if tx not in unreadable and cannot[tx]]
     checks: dict[str, tuple[Decimal, int] | None] = {}
     with ThreadPoolExecutor(workers) as pool:
         try:

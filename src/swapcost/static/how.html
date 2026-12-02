@@ -105,6 +105,7 @@
     <li>it used a trading service we cannot read yet. Today that is anything other than PumpSwap and Orca.</li>
     <li>the wallet did not pay one token and receive another. CoinGecko may list a trade whose other side went to a
       different wallet.</li>
+    <li>it traded the same tokens both ways in one transaction, so it is not one swap.</li>
     <li>more than 5% of the swap went somewhere other than the pools. That could be a payment, not a cost.</li>
     <li>rounding could change the cost by more than 0.01% of the swap. This happens with very small swaps.</li>
     <li>one of the tokens can charge a fee on every transfer.</li>
@@ -153,14 +154,15 @@
     <li><strong>Other trading services.</strong> Swaps on pump.fun's own curve, Raydium, Meteora and others are listed as
       not measured.</li>
     <li><strong>Very busy wallets.</strong> A report covers up to 200 swap transactions, in the last 24 hours, 7 days or
-      30 days. Swaps from the last 10 minutes are not included yet.</li>
+      30 days. Swaps from the last 10 minutes are not included yet. Swaps older than a day are slower to read, because
+      Solana's free public server gives about one old transaction a second.</li>
   </ul>
   <p>This is not financial or tax advice.</p>
 
   <h2 id="tests">How we tested it</h2>
   <ul>
-    <li>Over 290 automated tests. We also broke each protection on purpose, one at a time, to check that the tests
-      catch it.</li>
+    <li>Over 300 automated tests. We also broke 47 protections on purpose, one at a time, and the tests caught every
+      one. Two were only caught after we added tests for them.</li>
     <li>In our development sample, all 94 PumpSwap trades and all 96 Orca trades fit their records, and CoinGecko listed
       the same amounts for every one.</li>
     <li>For the final test, we wrote the rules down before collecting any data. The sample of 800 transactions comes from
@@ -168,8 +170,20 @@
       sealed until the rules are final.</li>
   </ul>
   <section id="final-test" aria-labelledby="final-title">
-    <h3 id="final-title">Final test, first half</h3>
-    <p class="muted">The results will appear here once the test has run.</p>
+    <h3 id="final-title">Final test, first half (374 transactions)</h3>
+    <div class="table-scroll"><table>
+      <thead><tr><th scope="col">Check</th><th scope="col">Result</th></tr></thead>
+      <tbody>
+        <tr><td>The pool's price before a swap equals its price after the previous trade, read from a different
+          transaction</td><td>147 of 147 exactly equal</td></tr>
+        <tr><td>CoinGecko and the records list the same amounts</td><td>287 of 287</td></tr>
+        <tr><td>Every cost adds up</td><td>151 of 151</td></tr>
+        <tr><td>Swaps measured</td><td>151 of 374 (40.4%)</td></tr>
+        <tr><td>Full 30 day reports for 5 wallets, each under 2 minutes</td><td>Yes, after we made reading old
+          transactions faster: the slowest took 88 seconds</td></tr>
+      </tbody>
+    </table></div>
+    <p>The second half stays sealed until the last day for new features, so that it tests the final code.</p>
   </section>
 
   <h2 id="privacy">Privacy</h2>

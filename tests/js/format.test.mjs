@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { amount, cell, dollars, fixed, group, percent, placesFor, round, shares } from '../../src/swapcost/static/format.js';
+import { amount, cell, dollars, dollarsAtLeast, fixed, group, percent, placesFor, price, round, shares } from '../../src/swapcost/static/format.js';
 
 test('round works on the text, half up, and keeps every whole digit', () => {
   assert.equal(round('1.005', 2), '1.01');
@@ -36,6 +36,20 @@ test('amounts read well', () => {
   assert.equal(group('-1234567.5'), '-1,234,567.5');
   assert.equal(dollars('1234.50'), '$1,234.50');
   assert.equal(dollars('-0.25'), '-$0.25');
+});
+
+test('a small dollar cost never looks like nothing', () => {
+  assert.equal(dollarsAtLeast('0.0000', true), 'under $0.0001');
+  assert.equal(dollarsAtLeast('0.00', true), 'under $0.01');
+  assert.equal(dollarsAtLeast('0.0000', false), '$0');
+  assert.equal(dollarsAtLeast('0.0011', true), '$0.0011');
+  assert.equal(dollarsAtLeast('12.50', false), '$12.50');
+});
+
+test('a tiny price is turned over so it keeps its digits', () => {
+  assert.equal(price('0.0000000270497', 'Leonida', 'SOL'), '36,968,987 Leonida for 1 SOL');
+  assert.equal(price('210595.123', 'SOL', 'TOKEN'), '210,595 TOKEN for 1 SOL');
+  assert.equal(price('0.5', 'A', 'B'), '0.5 B for 1 A');
 });
 
 test('percent never hides a small cost as zero', () => {

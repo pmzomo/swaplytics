@@ -71,6 +71,9 @@ collected.
 - The cost starts from the pool's price just before the swap, so a trade just before it is not counted.
 - Failed transactions are not included, because CoinGecko only lists swaps that went through.
 - A report covers up to 200 swap transactions, and swaps from the last 10 minutes are not included yet.
+- Swaps older than a day are slow to read on free servers: PublicNode only keeps about a day of transactions, and
+  Solana's own public server gives about one old transaction a second. In our speed test, 30 day reports for 5
+  wallets took 5 to 88 seconds. A Solana server with an API key, added in `SOLANA_RPC_URLS`, makes them faster.
 
 ## Privacy and security
 

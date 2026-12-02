@@ -55,6 +55,21 @@ export function dollars(text) {
   return text.startsWith('-') ? `-$${group(text.slice(1))}` : `$${group(text)}`;
 }
 
+// A dollar amount that rounds to zero but is not zero says so, instead of looking like nothing.
+export function dollarsAtLeast(text, positive) {
+  if (Number(text) !== 0) return dollars(text);
+  if (!positive) return '$0';
+  const places = (String(text).split('.')[1] || '').length;
+  return places ? `under $0.${'0'.repeat(places - 1)}1` : 'under $1';
+}
+
+// A price as "X of one token for 1 of the other", turned over when it would need many zeros after the point.
+export function price(text, paid, received) {
+  const value = Number(text);
+  if (value > 0 && value < 0.01) return `${amount((1 / value).toFixed(12))} ${paid} for 1 ${received}`;
+  return `${amount(text)} ${received} for 1 ${paid}`;
+}
+
 export function percent(text) {
   const value = Number(text);
   if (value === 0) return '0%';

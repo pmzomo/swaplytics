@@ -10,7 +10,7 @@ from chainkit.rpc import RpcError
 from solders.keypair import Keypair
 
 from swapcost.cache import Cache
-from swapcost.chain import BATCH, MAINNET, Chain, ChainError, slim
+from swapcost.chain import BATCH, LIMITED, MAINNET, Chain, ChainError, slim
 from swapcost.gecko import Gecko, GeckoBusy, GeckoError, Leg, TooMany, clean, parse_leg, price_near
 from swapcost.pace import Pace
 from swapcost.swaps import SOL, read_swap
@@ -320,6 +320,16 @@ def test_requests_go_to_the_server_that_is_free_first():
     for signature in SIGS[:4]:
         solana.transaction(signature)
     assert len(first.calls) == len(second.calls) == 2
+
+
+def test_a_server_that_says_too_many_requests_is_left_alone_as_asked():
+    """Found with real data: Solana's own server answers "HTTP 429" with "Retry-After: 10" after a burst."""
+    for error, rest in (('getTransaction: HTTP 429', LIMITED), ('getTransaction: HTTP 503', 1)):
+        clock, rpc = Clock(), Rpc({SIGS[0]: full(wallet_buy())})
+        rpc.errors = [RpcError(error, transient=True)]
+        solana = Chain([('a', 3.0)], Cache(), rpcs=[rpc], sleep=clock.sleep, clock=lambda c=clock: c.now)
+        assert solana.transaction(SIGS[0]) is not None
+        assert clock.now == pytest.approx(rest)
 
 
 def test_a_busy_server_does_not_slow_down_the_other():

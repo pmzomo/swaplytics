@@ -93,6 +93,13 @@ def test_a_transaction_that_cannot_be_measured_says_why(changes, reason):
     assert report.REASONS[reason]
 
 
+def test_trading_both_ways_in_one_transaction_is_not_one_swap():
+    """Found in the final test's first half: 27 of the 50 route failures sold a token and bought it back."""
+    result = measure(buy_tx(), WALLET, [*legs(), *legs(paid=TOKEN, received=SOL)], {})
+    assert isinstance(result, Skipped) and result.reason == 'both_ways' and report.REASONS['both_ways']
+    assert measure(buy_tx(), WALLET, legs(paid=TOKEN, received=SOL), {}).reason == 'route'  # one way only
+
+
 def test_the_reason_says_which_service_or_what_went_wrong():
     assert measure(buy_tx(), WALLET, legs(dex='raydium'), {}).detail == 'raydium'
     assert 'exactly one' in measure(buy_tx(), WALLET, legs(pool=key(77)), {}).detail
@@ -196,6 +203,27 @@ def test_a_full_report_with_totals_that_add_up():
     assert {s['reason'] for s in result['skipped']} == {'unreadable', 'not_a_swap', 'not_found'}
     assert all(s['message'] for s in result['skipped'])
     assert steps[0] == ('trades', 0, 0) and ('transactions', 3, 3) in steps and steps[-1] == ('dollars', 0, 0)
+
+
+def test_a_transaction_through_a_service_we_cannot_read_is_not_read_from_solana():
+    """Old transactions are slow to read from free servers, and these can never be measured."""
+    class Counting(FakeChain):
+        def __init__(self, txs):
+            super().__init__(txs)
+            self.asked = []
+
+        def transaction(self, signature):
+            self.asked.append(signature)
+            return super().transaction(signature)
+
+    found = [*legs(), *legs(tx='other', dex='raydium-clmm'), *legs(tx='mixed'), *legs(tx='mixed', dex='meteora')]
+    chain = Counting({'sig': buy_tx(), 'other': buy_tx(), 'mixed': buy_tx()})
+    result = run(FakeGecko(found), chain)
+    assert chain.asked == ['sig']
+    assert sorted((s['tx'], s['reason'], s['detail']) for s in result['skipped']) == [
+        ('mixed', 'unsupported', 'meteora'), ('other', 'unsupported', 'raydium-clmm')]
+    assert (result['summary']['transactions'], result['summary']['measured']) == (3, 1)
+    assert result['summary']['reasons'] == {'unsupported': 2}
 
 
 def test_a_price_that_moved_fast_before_the_swap_is_pointed_out():
