@@ -32,6 +32,34 @@ We first measured costs against CoinGecko's last price, but for new tokens it wa
 middle difference of 1.01% on PumpSwap, against our limit of 0.10%. The full explanation, with every test result, is
 in [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md). The website has a shorter version at `/how`.
 
+## How Coingecko API is used
+
+Without CoinGecko, Swaplytics would have to index every DEX on Solana to find a wallet's swaps. CoinGecko's onchain
+data finds them in one call, with the pools and trading services each one used.
+
+| What we need | Endpoint | How we use it |
+|---|---|---|
+| The wallet's swaps | `/onchain/networks/solana/wallets/{address}/trades` | Every trade in the period, with its pool, trading service and amounts. Read page by page, and stopped early for wallets with more than 200 transactions |
+| A check on the exact price | `/onchain/networks/solana/pools/{pool}/ohlcv/second` | CoinGecko's last one second candle before each swap, in the token paid. If it is more than 2% from the pool's exact price, the swap is marked "price moving fast" |
+| Dollar values | `/coins/{id}/market_chart/range` | Hourly prices of SOL and dollar stablecoins, using the one nearest the swap and never one more than 90 minutes away |
+| Token names | `/onchain/networks/solana/tokens/multi/{addresses}` | Symbols and names for the report, 50 at a time. Display only |
+
+We also tested CoinGecko's data against Solana. Its amounts matched the trading programs' records in 287 of 287 records
+in the final test. Its last price was close for major tokens but not for new ones, and on Orca its usual gap matched
+each pool's fee. Pages credit "Powered by CoinGecko API" next to the data.
+
+## How Solana is used
+
+- **Transactions:** every swap is read from Solana mainnet as a finalized transaction. The wallet's balance changes give
+  what it really paid and received, including any fees that CoinGecko's amounts leave out.
+- **Trading programs' records:** PumpSwap (`pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA`) and Orca Whirlpools
+  (`whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc`) write a record of every trade in the transaction's log. We follow the
+  log to prove which program wrote each record, then check it against the pool's balances and the amounts.
+- **Token settings:** Token-2022 mints are read to see whether a token can charge a transfer fee.
+- **Network check:** every server must report Solana mainnet's genesis hash before it is used.
+- Requests go through [chainkit](https://github.com/pmzomo/chainkit), an open source Solana library that Peter Nzomo
+  also wrote, to two free public servers.
+
 ## Run it
 
 You need Python 3.11 or newer, and a CoinGecko API key on the Analyst plan or above.
