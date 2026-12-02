@@ -174,24 +174,24 @@
     <li>In our development sample, all 94 PumpSwap trades and all 96 Orca trades fit their records, and CoinGecko listed
       the same amounts for every one.</li>
     <li>For the final test, we wrote the rules down before collecting any data. The sample of 800 transactions comes from
-      pools and wallets we did not use during development. It is split into two halves, and the second half stays
-      sealed until the rules are final.</li>
+      pools and wallets we did not use during development. It is split into two halves, and the second half stayed
+      sealed until the code was final.</li>
   </ul>
   <section id="final-test" aria-labelledby="final-title">
-    <h3 id="final-title">Final test, first half (374 transactions)</h3>
+    <h3 id="final-title">Final test (769 transactions)</h3>
     <div class="table-scroll"><table>
-      <thead><tr><th scope="col">Check</th><th scope="col">Result</th></tr></thead>
+      <thead><tr><th scope="col">Check</th><th scope="col" class="num">First half</th><th scope="col" class="num">Second half, kept sealed</th></tr></thead>
       <tbody>
         <tr><td>The pool's price before a swap equals its price after the previous trade, read from a different
-          transaction</td><td>159 of 159 exactly equal</td></tr>
-        <tr><td>CoinGecko and the records list the same amounts</td><td>308 of 308</td></tr>
-        <tr><td>Every cost adds up</td><td>165 of 165</td></tr>
-        <tr><td>Swaps measured</td><td>165 of 374 (44.1%), including 14 on pump.fun's launch curve</td></tr>
-        <tr><td>Full 30 day reports for 5 wallets, each under 2 minutes</td><td>Yes, after we made reading old
-          transactions faster: the slowest took 88 seconds</td></tr>
+          transaction</td><td class="num">159 of 159 exactly equal</td><td class="num">159 of 159 exactly equal</td></tr>
+        <tr><td>CoinGecko and the records list the same amounts</td><td class="num">308 of 308</td><td class="num">302 of 302</td></tr>
+        <tr><td>Every cost adds up</td><td class="num">165 of 165</td><td class="num">165 of 165</td></tr>
+        <tr><td>Swaps measured</td><td class="num">165 of 374 (44.1%)</td><td class="num">165 of 395 (41.8%)</td></tr>
       </tbody>
     </table></div>
-    <p>The second half stays sealed until the last day for new features, so that it tests the final code.</p>
+    <p>The second half stayed sealed until the code was final, so it was never used to make a rule. Full 30 day reports
+      for 5 wallets each finished in under 2 minutes, after we made reading old transactions faster: the slowest took
+      84 seconds.</p>
   </section>
 
   <h2 id="privacy">Privacy</h2>

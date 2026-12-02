@@ -44,7 +44,7 @@ data finds them in one call, with the pools and trading services each one used.
 | Dollar values | `/coins/{id}/market_chart/range` | Hourly prices of SOL and dollar stablecoins, using the one nearest the swap and never one more than 90 minutes away |
 | Token names | `/onchain/networks/solana/tokens/multi/{addresses}` | Symbols and names for the report, 50 at a time. Display only |
 
-We also tested CoinGecko's data against Solana. Its amounts matched the trading programs' records in 308 of 308 records
+We also tested CoinGecko's data against Solana. Its amounts matched the trading programs' records in 610 of 610 records
 in the final test. Its last price was close for major tokens but not for new ones, and on Orca its usual gap matched
 each pool's fee. Pages credit "Powered by CoinGecko API" next to the data.
 
@@ -87,12 +87,13 @@ Two tools check the method against real data. Both need the API key:
 ```sh
 .venv/Scripts/python tools/data_check.py --quick   # can CoinGecko's data support the report?
 .venv/Scripts/python tools/final_test.py collect   # the final test: collect a new sample, then
-.venv/Scripts/python tools/final_test.py check 1   # check the first half
+.venv/Scripts/python tools/final_test.py check 1   # check the first half (and later: check 2)
 .venv/Scripts/python tools/final_test.py speed     # time full 30 day reports
 ```
 
 The final test's rules are written at the top of `tools/final_test.py`. They were committed before any of its data was
-collected.
+collected. Results on 769 transactions in two halves, the second kept sealed until the code was final: all 318 price
+checks were exactly equal, 610 of 610 records agreed with CoinGecko, and all 330 measured costs added up.
 
 ## Limits
 

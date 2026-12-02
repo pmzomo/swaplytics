@@ -151,7 +151,8 @@ Each record must also pass these checks:
   fee on the quote token, or the tax on trades in a token's first block. These were all zero in our sample.
 
 On the first half of the final test, the pump.fun reader measured 14 more swaps. All 12 of them that had an earlier
-trade on the same curve matched that trade's numbers exactly.
+trade on the same curve matched that trade's numbers exactly. On the second half, which stayed sealed until the reader
+was finished, it measured 21, and all 17 with an earlier trade matched exactly.
 
 ## 6. Trusting a record
 
@@ -331,8 +332,8 @@ swap transactions in 29 seconds.
 The rules are written at the top of `tools/final_test.py`, and were committed on 2 December 2026 before any of its data
 existed. The sample is 800 transactions from pools and wallets that were not used during development: 6 trades from each
 of the first 5 pools on 6 of CoinGecko's pool pages and 20 more Orca pools, their wallets, and up to 4 transactions per
-wallet. A transaction goes in the first half if the first byte of the SHA-256 of its id is even. The second half stays
-sealed until the rules are final.
+wallet. A transaction goes in the first half if the first byte of the SHA-256 of its id is even. The second half
+stayed sealed until the code was final, on 2 December 2026, after pump.fun's curve was added.
 
 1. **Price before equals the price after the previous trade.** For each pool in a measured swap, we find the latest
    earlier transaction that traded in that pool, read the pool's numbers after it, and compare them with the numbers
@@ -377,8 +378,34 @@ Why the other 209 transactions in the first half were not measured:
 | SOL moved as well as two tokens, too small to measure, or tokens created or destroyed | 3 |
 
 We looked at the first half to understand these. "Both ways" used to be counted under "the pools do not form one path";
-it now has its own reason, which changes no result. **The second half stays sealed** until the last day for new
-features, so that it tests the final code.
+it now has its own reason, which changes no result.
+
+**Results for the second half, 2 December 2026.** It stayed sealed until the code was final, so these 395 transactions
+were never used to make or change a rule.
+
+| Check | Result | Pass |
+|---|---|---|
+| 1. Price before equals the price after the previous trade | 159 comparisons, and all 159 were exactly equal: 137 on PumpSwap, 17 on pump.fun and 5 on Orca. For 11 pools, no earlier trade could be found | **Yes** |
+| 2. CoinGecko and the records agree | 302 records read, and none differ | **Yes** |
+| 3. Every cost adds up | 165 of 165 | **Yes** |
+| 4. Coverage | 165 of 395 measured (41.8%), using 143 PumpSwap pools, 21 pump.fun curves and 6 Orca pools, on 14 different days | Reported |
+
+Why the other 230 transactions in the second half were not measured:
+
+| Reason | Transactions |
+|---|---:|
+| CoinGecko lists a trade, but the wallet did not pay one token and receive another | 60 |
+| It traded the same tokens both ways in one transaction | 36 |
+| The pools do not form one path from the token paid to the token received | 33 |
+| A service we cannot read yet | 33 |
+| Money was also sent to or from the wallet separately | 23 |
+| An account deposit was paid by one wallet and returned to another | 22 |
+| Another account was opened or closed | 16 |
+| Too small to measure | 4 |
+| SOL moved as well as two tokens, tokens created or destroyed, or a pump.fun curve priced in another token | 3 |
+
+**Both halves together:** 318 comparisons in check 1, and every one was exactly equal. 610 records agreed with CoinGecko,
+330 costs added up, and 330 of 769 transactions were measured (42.9%).
 
 ## 14. Mistakes we found and fixed
 
