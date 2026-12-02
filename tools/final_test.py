@@ -39,6 +39,7 @@ sys.path.insert(0, str(PROJECT / 'src'))
 
 from swapcost.cache import Cache  # noqa: E402
 from swapcost.chain import SERVERS, Chain, ChainError  # noqa: E402
+from swapcost.cost import NoPrice  # noqa: E402
 from swapcost.exact import read_fill, state_after  # noqa: E402
 from swapcost.gecko import SOLANA, Gecko, GeckoError, parse_leg  # noqa: E402
 from swapcost.report import Measured, ReportError, build, measure  # noqa: E402
@@ -78,7 +79,11 @@ def pools(gecko: Gecko) -> list[str]:
 
 
 def previous_state(chain: Chain, pool: str, signature: str) -> tuple[str, list[int]] | None:
-    """The pool's numbers after the latest earlier transaction that traded in it. None if it cannot be found."""
+    """The pool's numbers after the latest earlier transaction that traded in it. None if it cannot be found.
+
+    If an earlier transaction cannot be read, we cannot tell whether it traded in the pool, so there is no comparison.
+    Skipping it could compare our swap with an older trade, which is the wrong state.
+    """
     try:
         _, rows = chain._call(lambda r: r.signatures_for_address(pool, limit=LOOK_BACK, before=signature,
                                                                  commitment='finalized'))
@@ -93,12 +98,37 @@ def previous_state(chain: Chain, pool: str, signature: str) -> tuple[str, list[i
         read += 1
         try:
             tx = chain.transaction(row['signature'])
-        except ChainError:
-            continue
-        state = state_after(tx, pool) if tx else None
+            state = state_after(tx, pool) if tx else None
+        except (ChainError, NoPrice):  # NoPrice: Solana cut its log short
+            return None
+        if tx is None:
+            return None
         if state is not None:
             return row['signature'], list(state)
     return None
+
+
+def fill_in(chain: Chain, item: dict[str, Any], wallet: str, signature: str, rows: list[dict[str, Any]]) -> None:
+    try:
+        tx = chain.transaction(signature)
+    except ChainError:
+        tx = None
+    item['data'] = tx
+    if not tx:
+        return
+    got = read_swap(tx, wallet)
+    mints = got.mints_2022 if isinstance(got, Swap) else ()
+    try:
+        item['fees'] = chain.may_charge_fee(mints) if mints else {}
+    except ChainError:
+        item['fees'] = {}
+    try:
+        legs = [parse_leg({'attributes': a}) for a in rows]
+    except ValueError:
+        legs = []
+    result = measure(tx, wallet, legs, item['fees']) if legs else None
+    if isinstance(result, Measured):
+        item['previous'] = {leg.pool: previous_state(chain, leg.pool, signature) for leg in result.legs}
 
 
 def collect() -> None:
@@ -111,7 +141,11 @@ def collect() -> None:
     now = int(time.time())
     wallets: list[str] = []
     for pool in pools(gecko):
-        rows = gecko._get(f'{SOLANA}/pools/{pool}/trades', {}).get('data') or []
+        try:
+            rows = gecko._get(f'{SOLANA}/pools/{pool}/trades', {}).get('data') or []
+        except GeckoError:
+            print('skipped a pool: CoinGecko did not answer', flush=True)
+            continue
         for row in rows[::max(len(rows) // PER_POOL, 1)][:PER_POOL]:
             wallet = row['attributes']['tx_from_address']
             if digest(wallet) not in used_wallets and wallet not in wallets:
@@ -122,8 +156,12 @@ def collect() -> None:
     for wallet in wallets:
         if taken >= TOTAL:
             break
-        body = gecko._get(f'{SOLANA}/wallets/{wallet}/trades', {
-            'per_page': 300, 'include_anomalous': 'true', 'from': now - 30 * DAY, 'to': now - 3600})
+        try:
+            body = gecko._get(f'{SOLANA}/wallets/{wallet}/trades', {
+                'per_page': 300, 'include_anomalous': 'true', 'from': now - 30 * DAY, 'to': now - 3600})
+        except GeckoError:  # before any of its transactions were chosen, so nothing is dropped
+            print('skipped a wallet: CoinGecko did not answer', flush=True)
+            continue
         by_tx: dict[str, list[dict[str, Any]]] = {}
         for row in body.get('data') or []:
             by_tx.setdefault(row['attributes'].get('tx_hash'), []).append(row['attributes'])
@@ -134,24 +172,10 @@ def collect() -> None:
             taken += 1
             item: dict[str, Any] = {'wallet': wallet, 'tx': signature, 'legs': by_tx[signature]}
             try:
-                tx = chain.transaction(signature)
-            except ChainError:
-                tx = None
-            item['data'] = tx
-            if tx:
-                got = read_swap(tx, wallet)
-                mints = got.mints_2022 if isinstance(got, Swap) else ()
-                try:
-                    item['fees'] = chain.may_charge_fee(mints) if mints else {}
-                except ChainError:
-                    item['fees'] = {}
-                try:
-                    legs = [parse_leg({'attributes': a}) for a in by_tx[signature]]
-                except ValueError:
-                    legs = []
-                result = measure(tx, wallet, legs, item['fees']) if legs else None
-                if isinstance(result, Measured):
-                    item['previous'] = {leg.pool: previous_state(chain, leg.pool, signature) for leg in result.legs}
+                fill_in(chain, item, wallet, signature, by_tx[signature])
+            except Exception as exc:  # keep the transaction, whatever happened, and say so
+                item['error'] = type(exc).__name__
+                print('error on one transaction:', type(exc).__name__, flush=True)
             halves[half(signature)].append(item)
             if taken % 50 == 0:
                 print('collected', taken, flush=True)
@@ -169,7 +193,7 @@ def check(number: int) -> dict[str, Any]:
     differences, not_found, records_read, differ, parts_ok, parts_total = [], 0, 0, 0, 0, 0
     sizes, pool_names, days = [], Counter(), set()
     for item in items:
-        tx = item['data']
+        tx = item.get('data')
         if not tx:
             outcome['not_found'] += 1
             continue
