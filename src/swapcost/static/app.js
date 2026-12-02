@@ -1,4 +1,4 @@
-// SwapReceipt. Everything from CoinGecko or Solana is shown with textContent, never as HTML.
+// Swaplytics. Everything from CoinGecko or Solana is shown with textContent, never as HTML.
 import { amount, cell, dollars, dollarsAtLeast, fixed, percent, placesFor, price, shares, short, when } from './format.js';
 
 const SOL = 'So11111111111111111111111111111111111111112';

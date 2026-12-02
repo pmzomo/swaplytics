@@ -1,4 +1,4 @@
-# How SwapReceipt works, and how we tested it
+# How Swaplytics works, and how we tested it
 
 This is the full explanation. The website has a shorter version at `/how`, and the README has a summary.
 

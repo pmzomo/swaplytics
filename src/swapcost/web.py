@@ -239,7 +239,7 @@ def create_app(settings: Settings | None = None, run: Callable[..., dict[str, An
     else:
         lifespan = None
     jobs = Jobs(run, settings.jobs_at_once)
-    app = FastAPI(title='Swap cost report', version=__version__, docs_url=None, redoc_url=None, openapi_url=None,
+    app = FastAPI(title='Swaplytics', version=__version__, docs_url=None, redoc_url=None, openapi_url=None,
                   lifespan=lifespan)
     app.add_middleware(Shield, limiter=Limiter(settings.starts_per_minute), trust_proxy=settings.trust_proxy)
 

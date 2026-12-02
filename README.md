@@ -1,10 +1,10 @@
-# SwapReceipt
+# Swaplytics
 
-See what your Solana swaps really cost. Paste a wallet address, choose 24 hours, 7 days or 30 days, and SwapReceipt
+See what your Solana swaps really cost. Paste a wallet address, choose 24 hours, 7 days or 30 days, and Swaplytics
 shows the trading fees, price impact and other costs of each swap. Each one is worked out from the record that the
 trading program wrote at the moment of the swap, so it does not depend on a market price that may be seconds old.
 
-You never connect a wallet or sign anything. SwapReceipt only reads public data.
+You never connect a wallet or sign anything. Swaplytics only reads public data.
 
 ## What a report shows
 
