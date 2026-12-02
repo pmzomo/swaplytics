@@ -1,0 +1,268 @@
+"""A wallet's report: every swap measured or explained, dollar values only from SOL or stablecoins, exact totals."""
+import time
+from decimal import Decimal as D
+
+import pytest
+
+from swapcost import report
+from swapcost.gecko import Leg, Token, TooMany
+from swapcost.report import Measured, ReportError, Skipped, Stopped, build, measure, route, together
+from swapcost.swaps import SOL
+
+from .test_exact import EFFECTIVE, POOL, PUMPSWAP, TOKEN, TOKENS, VAULT, buy, ceil, key, log, orca
+from .test_swaps import NEW_PROGRAM, Tx
+
+WALLET, OTHER = key(42), key(43)
+T = 1_790_000_000
+NOW = T + 3600
+
+
+def amounts(cost_quote=10 ** 9):
+    lp, protocol, creator = ceil(cost_quote, 20), ceil(cost_quote, 5), ceil(cost_quote, 95)
+    out = TOKENS * cost_quote // (EFFECTIVE + cost_quote)
+    return cost_quote + lp, cost_quote + lp + protocol + creator, out
+
+
+def buy_tx(cost_quote=10 ** 9, *, app_fee=0, program='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', wallet=WALLET,
+           record=None):
+    with_lp, total, out = amounts(cost_quote)
+    tx = Tx(payer=wallet, signers=(wallet,)).lamports(wallet, -total - app_fee).lamports('fees', total - with_lp)
+    tx.token(POOL, SOL, VAULT, VAULT + with_lp).token(POOL, TOKEN, TOKENS, TOKENS - out)
+    tx.token(wallet, TOKEN, 0, out, program=program)
+    if app_fee:
+        tx.lamports('app', app_fee).transfer(wallet, 'app', app_fee, main=False)
+    built = tx.build()
+    built['meta']['logMessages'] = log(PUMPSWAP, record or buy(cost_quote))
+    return built
+
+
+def legs(cost_quote=10 ** 9, **changes):
+    with_lp, _, out = amounts(cost_quote)
+    fields = dict(tx='sig', time=T, pool=POOL, dex='pumpswap', paid=SOL, received=TOKEN,
+                  paid_amount=D(with_lp).scaleb(-9), received_amount=D(out).scaleb(-6))
+    return [Leg(**{**fields, **changes})]
+
+
+def leg(paid, received, pool, dex='orca'):
+    return Leg('sig', T, pool, dex, paid, received, D(1), D(1))
+
+
+# ------------------------------------------------------------------------------------- following the pools
+def test_pools_are_put_in_order():
+    a, b, c = key(1), key(2), key(3)
+    second, first = leg(b, c, key(11)), leg(a, b, key(10))
+    assert route([second, first], a, c) == [first, second]
+
+
+@pytest.mark.parametrize('pools, paid, received', [
+    ([], key(1), key(2)),
+    ([leg(key(1), key(2), key(10))], key(1), key(3)),                              # ends with the wrong token
+    ([leg(key(1), key(2), key(10)), leg(key(1), key(3), key(11))], key(1), key(2)),  # two ways out
+    ([leg(key(1), key(2), key(10)), leg(key(2), key(1), key(11)), leg(key(1), key(2), key(12))], key(1), key(2)),
+    ([leg(key(1), key(2), key(10)), leg(key(2), key(3), key(10))], key(1), key(3)),  # the same pool twice
+    ([leg(key(1), key(2), key(10)), leg(key(5), key(6), key(11))], key(1), key(2))])  # a pool left over
+def test_pools_that_do_not_form_one_path_are_refused(pools, paid, received):
+    with pytest.raises(Exception, match='one path'):
+        route(pools, paid, received)
+
+
+# ------------------------------------------------------------------------------------- one transaction
+def test_a_pumpswap_buy_is_measured_with_parts_that_add_up():
+    result = measure(buy_tx(), WALLET, legs(), {})
+    assert isinstance(result, Measured)
+    parts = result.parts
+    assert (result.swap.paid, result.swap.received) == (D('1.012'), D('9900.990099'))
+    assert (parts.expected, parts.fees, parts.impact, parts.other) == (D(10_120), D(120), D('99.009901'), D(0))
+    assert parts.total == D(10_120) - D('9900.990099')
+
+
+def test_an_app_fee_inside_the_swap_is_another_cost():
+    result = measure(buy_tx(app_fee=10_000_000), WALLET, legs(), {})
+    assert result.parts.other == D(100) and result.parts.fees == D(120)
+
+
+@pytest.mark.parametrize('changes, reason', [
+    (dict(dex='raydium'), 'unsupported'),
+    (dict(paid=TOKEN, received=SOL), 'route'),
+    (dict(received_amount=D('9900.99')), 'coingecko_differs'),
+    (dict(paid_amount=D('1.003')), 'coingecko_differs'),
+    (dict(pool=key(77)), 'record')])
+def test_a_transaction_that_cannot_be_measured_says_why(changes, reason):
+    result = measure(buy_tx(), WALLET, legs(**changes), {})
+    assert isinstance(result, Skipped) and result.reason == reason and result.tx == 'sig'
+    assert report.REASONS[reason]
+
+
+def test_the_reason_says_which_service_or_what_went_wrong():
+    assert measure(buy_tx(), WALLET, legs(dex='raydium'), {}).detail == 'raydium'
+    assert 'exactly one' in measure(buy_tx(), WALLET, legs(pool=key(77)), {}).detail
+
+
+def test_a_token_that_may_charge_a_transfer_fee_is_not_measured():
+    tx = buy_tx(program=NEW_PROGRAM)
+    assert measure(tx, WALLET, legs(), {TOKEN: True}).reason == 'token_fee'
+    assert measure(tx, WALLET, legs(), {}).reason == 'token_fee'                    # unknown counts as yes
+    assert isinstance(measure(tx, WALLET, legs(), {TOKEN: False}), Measured)
+
+
+def test_too_much_going_elsewhere_or_too_small_a_swap_is_not_measured():
+    assert measure(buy_tx(app_fee=70_000_000), WALLET, legs(), {}).reason == 'split'
+    small = 9_000
+    assert measure(buy_tx(small), WALLET, legs(small), {}).reason == 'too_small'
+
+
+def test_a_transaction_that_is_not_a_swap_for_this_wallet_keeps_the_swap_readers_reason():
+    result = measure(buy_tx(), OTHER, legs(), {})
+    assert result.reason == 'not_a_swap' and 'another wallet' in report.REASONS['not_a_swap']
+
+
+def test_an_orca_record_cannot_stand_in_for_pumpswap():
+    tx = buy_tx()
+    tx['meta']['logMessages'] = log(PUMPSWAP, orca())
+    assert measure(tx, WALLET, legs(), {}).reason == 'record'
+
+
+# ------------------------------------------------------------------------------------- rounding
+@pytest.mark.parametrize('values, places, expected', [
+    ({'fees': D('1.80'), 'impact': D('1.485148515'), 'other': D(0)}, 2,
+     {'fees': '1.80', 'impact': '1.49', 'other': '0.00', 'total': '3.29'}),
+    ({'a': D('0.333'), 'b': D('0.333'), 'c': D('0.334')}, 2, {'a': '0.33', 'b': '0.33', 'c': '0.34', 'total': '1.00'}),
+    ({'a': D('-0.004'), 'b': D('1.006')}, 2, {'a': '0.00', 'b': '1.00', 'total': '1.00'}),
+    ({'a': D('0.00012'), 'b': D('0.00005')}, 4, {'a': '0.0001', 'b': '0.0001', 'total': '0.0002'})])
+def test_rounded_parts_always_add_up_to_the_rounded_total(values, places, expected):
+    result = together(values, places)
+    assert result == expected
+    assert sum(D(v) for k, v in result.items() if k != 'total') == D(result['total'])
+
+
+# ------------------------------------------------------------------------------------- the whole report
+class FakeGecko:
+    def __init__(self, found=None, unreadable=(), last=(D(9800), 1)):
+        self.found, self.unreadable, self.last, self.calls = found or [], set(unreadable), last, []
+
+    def trades(self, wallet, start, end, most):
+        self.calls.append(('trades', wallet, start, end, most))
+        return self.found, self.unreadable
+
+    def last_price(self, pool, paid, when):
+        return self.last
+
+    def dollar_prices(self, coin, start, end):
+        return {'solana': [(T, D(150))], 'usd-coin': [(T, D('0.9998'))]}.get(coin, [])
+
+    def tokens(self, mints):
+        return {TOKEN: Token('PUMP', 'Pump Token')}
+
+
+class FakeChain:
+    def __init__(self, txs):
+        self.txs, self.checked = txs, 0
+
+    def check_network(self):
+        self.checked += 1
+
+    def transaction(self, signature):
+        return self.txs.get(signature)
+
+    def may_charge_fee(self, mints):
+        return dict.fromkeys(mints, False)
+
+
+def run(gecko, chain, days=7, **options):
+    return build(gecko, chain, WALLET, days, now=NOW, **options)
+
+
+def test_a_full_report_with_totals_that_add_up():
+    sell_like = Tx(payer=OTHER, signers=(OTHER,)).lamports(OTHER, -5).lamports('x', 5).build()
+    found = [*legs(), *[Leg(**{**legs()[0].__dict__, 'tx': 'second'})], *[Leg(**{**legs()[0].__dict__, 'tx': 'gone'})]]
+    gecko = FakeGecko(found, unreadable={'broken'})
+    chain = FakeChain({'sig': buy_tx(), 'second': sell_like})
+    steps = []
+    result = run(gecko, chain, progress=lambda step, done, total: steps.append((step, done, total)))
+    assert gecko.calls == [('trades', WALLET, NOW - 600 - 7 * 86_400, NOW - 600, 200)]
+    assert result['wallet'] == WALLET and result['days'] == 7 and chain.checked == 1
+    summary = result['summary']
+    assert (summary['transactions'], summary['measured'], summary['skipped']) == (4, 1, 3)
+    assert summary['reasons'] == {'unreadable': 1, 'not_a_swap': 1, 'not_found': 1}
+    assert summary['usd'] == {'value': '151.80', 'fees': '1.80', 'impact': '1.49', 'other': '0.00', 'total': '3.29'}
+    assert summary['share'] == '2.164' and summary['fast'] == 0 and summary['not_valued'] == 0
+    assert summary['extras_usd']['network_fee'] == '0.00'
+    row = result['swaps'][0]
+    assert row['usd'] == {'value': '151.80', 'fees': '1.80', 'impact': '1.49', 'other': '0.00', 'total': '3.29',
+                          'network_fee': '0.0008', 'tip': '0.0000', 'deposits': '0.0000', 'sent_apart': '0.0000'}
+    assert row['pools'][0]['service'] == 'PumpSwap' and row['pools'][0]['price'] == '10000'
+    assert row['check'] == {'gap': '-2', 'age': 1, 'fast': False}
+    assert result['tokens'] == {TOKEN: {'symbol': 'PUMP', 'name': 'Pump Token'}}
+    assert {s['reason'] for s in result['skipped']} == {'unreadable', 'not_a_swap', 'not_found'}
+    assert all(s['message'] for s in result['skipped'])
+    assert steps[0] == ('trades', 0, 0) and ('transactions', 3, 3) in steps and steps[-1] == ('dollars', 0, 0)
+
+
+def test_a_price_that_moved_fast_before_the_swap_is_pointed_out():
+    result = run(FakeGecko(legs(), last=(D(10_300), 4)), FakeChain({'sig': buy_tx()}))
+    assert result['swaps'][0]['check'] == {'gap': '3', 'age': 4, 'fast': True} and result['summary']['fast'] == 1
+    result = run(FakeGecko(legs(), last=None), FakeChain({'sig': buy_tx()}))
+    assert result['swaps'][0]['check'] == {'gap': None, 'age': None, 'fast': False}
+
+
+def test_a_swap_without_a_dollar_price_is_shown_but_not_added_up():
+    class NoDollars(FakeGecko):
+        def dollar_prices(self, coin, start, end):
+            return []
+
+    result = run(NoDollars(legs()), FakeChain({'sig': buy_tx()}))
+    assert result['summary']['not_valued'] == 1 and 'usd' not in result['summary']
+    assert result['swaps'][0]['usd'] is None and result['swaps'][0]['share']['total'].startswith('2.164')
+
+
+def test_only_sol_and_dollar_stablecoins_set_dollar_values():
+    """Neither token is SOL or a dollar stablecoin, so no dollar value: a token can never set its own price."""
+    a, b = key(1), key(2)
+    tx = buy_tx()
+    measured = measure(tx, WALLET, legs(), {})
+    pretend = Measured(measured.swap, (Leg('sig', T, POOL, 'pumpswap', a, b, D(1), D(1)),), measured.fills,
+                       measured.parts)
+    assert report.dollar_value(pretend, {'solana': [(T, D(150))]}) is None
+    assert report.dollar_value(measured, {'solana': [(T, D(150))]}) == D('151.8')
+
+
+def test_wrong_requests_and_busy_wallets_are_refused():
+    with pytest.raises(ReportError, match='not a valid Solana wallet'):
+        build(FakeGecko(), FakeChain({}), 'x', 7, now=NOW)
+    with pytest.raises(ReportError, match='1, 7 or 30'):
+        run(FakeGecko(), FakeChain({}), days=14)
+    many = [Leg(**{**legs()[0].__dict__, 'tx': f't{n}'}) for n in range(201)]
+    with pytest.raises(ReportError, match='more than 200'):
+        run(FakeGecko(many), FakeChain({}))
+
+    class Busy(FakeGecko):
+        def trades(self, *args):
+            raise TooMany('too many')
+
+    with pytest.raises(TooMany):
+        run(Busy(), FakeChain({}))
+
+
+def test_leaving_stops_the_work():
+    found = [Leg(**{**legs()[0].__dict__, 'tx': f't{n}'}) for n in range(30)]
+    calls = []
+
+    class Counting(FakeChain):
+        def transaction(self, signature):
+            calls.append(signature)
+            time.sleep(0.01)
+            return None
+
+    def progress(step, done, total):
+        if step == 'transactions' and done == 3:
+            raise Stopped
+
+    with pytest.raises(Stopped):
+        run(FakeGecko(found), Counting({}), progress=progress, workers=1)
+    assert len(calls) < 30
+
+
+def test_an_empty_period_is_a_report_with_nothing_in_it():
+    result = run(FakeGecko(), FakeChain({}))
+    assert result['swaps'] == result['skipped'] == [] and result['summary']['measured'] == 0
+    assert 'usd' not in result['summary']

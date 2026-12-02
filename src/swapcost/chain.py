@@ -1,0 +1,142 @@
+"""Read finalized transactions and token settings from Solana mainnet."""
+import re
+import time
+from collections.abc import Callable, Iterable
+from typing import Any
+
+from chainkit.rpc import RpcError, SolanaRpc
+
+from .cache import Cache
+from .pace import Pace
+from .swaps import may_charge_transfer_fee
+
+MAINNET = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d'
+# Free public servers and how many calls a second to send each one. Measured on 2 December 2026: Solana's own server
+# refused about half of our requests even at 2 a second, while PublicNode answered 30 of 30 at 8 a second. PublicNode
+# sometimes says that a real transaction does not exist, so the other server is always asked as well.
+SERVERS = (('https://solana-rpc.publicnode.com', 5.0), ('https://api.mainnet-beta.solana.com', 2.0))
+BATCH = 10  # PublicNode allows at most 10 accounts in one request
+TRIES = 6
+DAY = 86_400
+# The only log lines that exact.py needs: programs starting and ending, their records, and a cut off log.
+KEEP = re.compile(r'Program \w+ (?:invoke \[\d+\]|success$|failed)|Program data: |Log truncated$')
+
+
+class ChainError(Exception):
+    """The message is safe to show to people."""
+
+
+def _step(item: dict[str, Any]) -> dict[str, Any]:
+    step = {'programId': item.get('programId')}
+    parsed = item.get('parsed')
+    if isinstance(parsed, dict):
+        step['parsed'] = {'type': parsed.get('type'), 'info': parsed.get('info')}
+    return step
+
+
+def _rows(rows: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    if rows is None:
+        return None
+    return [{'accountIndex': r['accountIndex'], 'mint': r['mint'], 'owner': r.get('owner'),
+             'programId': r.get('programId'), 'uiTokenAmount': {'amount': r['uiTokenAmount']['amount'],
+                                                                'decimals': r['uiTokenAmount']['decimals']}}
+            for r in rows]
+
+
+def slim(tx: dict[str, Any]) -> dict[str, Any]:
+    """Only the parts that swaps.py and exact.py read, in the same shape. A missing part stays missing."""
+    message, meta = tx['transaction']['message'], tx.get('meta') or {}
+    inner, logs = meta.get('innerInstructions'), meta.get('logMessages')
+    return {
+        'slot': tx.get('slot'), 'blockTime': tx.get('blockTime'), 'version': tx.get('version'),
+        'transaction': {'signatures': tx['transaction']['signatures'][:1], 'message': {
+            'accountKeys': [{'pubkey': k['pubkey'], 'signer': bool(k.get('signer'))} for k in message['accountKeys']],
+            'instructions': [_step(item) for item in message['instructions']]}},
+        'meta': {'err': meta.get('err'), 'fee': meta.get('fee'), 'preBalances': meta.get('preBalances'),
+                 'postBalances': meta.get('postBalances'), 'preTokenBalances': _rows(meta.get('preTokenBalances')),
+                 'postTokenBalances': _rows(meta.get('postTokenBalances')),
+                 'innerInstructions': None if inner is None else [
+                     {'index': group.get('index'), 'instructions': [_step(i) for i in group['instructions']]}
+                     for group in inner],
+                 'logMessages': None if logs is None else [line for line in logs if KEEP.match(line)]}}
+
+
+class Chain:
+    def __init__(self, servers: Iterable[tuple[str, float]], cache: Cache, *, rpcs: list[Any] | None = None,
+                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic):
+        """`servers` are (address, calls a second). `rpcs` replaces the real servers in tests."""
+        servers = list(servers)
+        rpcs = rpcs or [SolanaRpc([url], timeout=20) for url, _ in servers]
+        speeds = [speed for _, speed in servers] or [1.0] * len(rpcs)
+        if not rpcs or len(rpcs) != len(speeds):
+            raise ValueError('give at least one server, each with a speed')
+        self.servers = [(rpc, Pace(speed, sleep, clock)) for rpc, speed in zip(rpcs, speeds, strict=True)]
+        self.cache, self.sleep = cache, sleep
+        self._checked = False
+
+    def _call(self, use: Callable[[Any], Any], avoid: Iterable[Any] = ()) -> tuple[Any, Any]:
+        """Send the request to the server that is free first. Returns (the server, its answer)."""
+        avoid = list(avoid)
+        for attempt in range(TRIES):
+            rpc, pace = min((s for s in self.servers if s[0] not in avoid), default=None,
+                            key=lambda s: s[1].next_free()) or min(self.servers, key=lambda s: s[1].next_free())
+            pace.wait()
+            try:
+                return rpc, use(rpc)
+            except RpcError as exc:
+                busy = exc.transient or exc.code in {-32004, -32005, -32014, -32016, -32019, -32603} \
+                    or 'try again' in str(exc).lower()
+                if not busy:
+                    raise ChainError('Solana refused this request.') from exc
+                pace.pause(min(2 ** attempt, 10))
+        raise ChainError('Solana\'s public servers are busy. Please try again in a few minutes.')
+
+    def check_network(self) -> None:
+        if not self._checked:
+            for rpc, _ in self.servers:
+                if self._call(lambda r: r.genesis_hash(), avoid=[s for s, _ in self.servers if s is not rpc])[1] \
+                        != MAINNET:
+                    raise ChainError('This server is not connected to Solana mainnet.')
+            self._checked = True
+
+    def transaction(self, signature: str) -> dict[str, Any] | None:
+        """A finalized transaction, or None if the server does not have it."""
+        key = f'tx:1:{signature}'
+        cached = self.cache.get(key)
+        if cached is not None:
+            return cached
+        asked: list[Any] = []
+        tx = None
+        while tx is None and len(asked) < len(self.servers):  # one server may not have it, so ask the others too
+            rpc, tx = self._call(lambda r: r.transaction(signature, commitment='finalized'), avoid=asked)
+            asked.append(rpc)
+        if tx is None:
+            return None
+        small = slim(tx)
+        if small['transaction']['signatures'][0] != signature:
+            raise ChainError('Solana sent the wrong transaction.')
+        self.cache.put(key, small, 30 * DAY)
+        return small
+
+    def may_charge_fee(self, mints: Iterable[str]) -> dict[str, bool]:
+        """For Token-2022 mints: whether each one has a transfer fee setting. Unknown counts as yes."""
+        result: dict[str, bool] = {}
+        missing = []
+        for mint in dict.fromkeys(mints):
+            cached = self.cache.get(f'fee:1:{mint}')
+            if cached is None:
+                missing.append(mint)
+            else:
+                result[mint] = cached
+        for start in range(0, len(missing), BATCH):
+            batch = missing[start:start + BATCH]
+            _, answer = self._call(lambda r, b=batch: r.call('getMultipleAccounts', [
+                b, {'encoding': 'jsonParsed', 'commitment': 'finalized'}]))
+            accounts = (answer or {}).get('value') or []
+            if len(accounts) != len(batch):
+                raise ChainError('Solana sent an incomplete answer.')
+            for mint, account in zip(batch, accounts, strict=True):
+                result[mint] = may_charge_transfer_fee(account)
+                # A mint can never add the setting later, so "no" is kept for a long time.
+                self.cache.put(f'fee:1:{mint}', result[mint], DAY if result[mint] else 365 * DAY)
+        return result

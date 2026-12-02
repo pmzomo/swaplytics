@@ -221,14 +221,14 @@ def read_swap(tx: dict[str, Any], wallet: str) -> Swap | NotMeasured:
                              if mint != SOL and programs.get(mint) != TOKEN_PROGRAM)))
 
 
-def charges_transfer_fee(mint_account: dict[str, Any] | None) -> bool:
-    """Whether a Token-2022 mint charges a transfer fee. If we cannot tell, the answer is yes, so it is not measured."""
+def may_charge_transfer_fee(mint_account: dict[str, Any] | None) -> bool:
+    """Whether a Token-2022 mint has a transfer fee setting, whatever it is today. If we cannot tell, the answer is yes.
+
+    A fee can be changed, so a fee of zero today does not show that it was zero when the swap happened. A mint can
+    never add the setting later, so a mint without it is safe for good.
+    """
     try:
         extensions = mint_account['data']['parsed']['info'].get('extensions') or []  # type: ignore[index]
-        for item in extensions:
-            if item['extension'] == 'transferFeeConfig':
-                fees = item['state']['olderTransferFee'], item['state']['newerTransferFee']
-                return any(int(fee['transferFeeBasisPoints']) > 0 for fee in fees)
-    except (KeyError, TypeError, ValueError, AttributeError):
+        return any(item['extension'] == 'transferFeeConfig' for item in extensions)
+    except (KeyError, TypeError, AttributeError):
         return True
-    return False

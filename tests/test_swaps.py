@@ -12,7 +12,7 @@ from swapcost.swaps import (
     TIP_ACCOUNTS,
     NotMeasured,
     Swap,
-    charges_transfer_fee,
+    may_charge_transfer_fee,
     read_swap,
 )
 
@@ -455,9 +455,9 @@ def fee_config(older, newer):
                                                        'newerTransferFee': {'transferFeeBasisPoints': newer}}}
 
 
-def test_transfer_fees_are_found_and_unknown_answers_count_as_a_fee():
-    assert not charges_transfer_fee(mint()) and not charges_transfer_fee(mint({'extension': 'metadataPointer'}))
-    assert not charges_transfer_fee(mint(fee_config(0, 0)))
-    assert charges_transfer_fee(mint(fee_config(50, 0))) and charges_transfer_fee(mint(fee_config(0, 50)))
-    for unknown in (None, {}, {'data': ['base64', 'x']}, mint({}), mint({'extension': 'transferFeeConfig'})):
-        assert charges_transfer_fee(unknown)
+def test_any_transfer_fee_setting_counts_because_the_fee_may_have_changed():
+    assert not may_charge_transfer_fee(mint()) and not may_charge_transfer_fee(mint({'extension': 'metadataPointer'}))
+    for setting in (fee_config(0, 0), fee_config(50, 0), fee_config(0, 50)):
+        assert may_charge_transfer_fee(mint({'extension': 'metadataPointer'}, setting))
+    for unknown in (None, {}, {'data': ['base64', 'x']}, mint({}), {'data': {'parsed': {'info': None}}}):
+        assert may_charge_transfer_fee(unknown)

@@ -1,16 +1,31 @@
-"""Compare what someone received with what the market price just before the swap suggested.
+"""What a swap cost, compared with the pool's own price just before it, split into parts that add up exactly.
 
-These are exact calculations with no network access. Prices come from a separate source, and never from the swap itself.
+    expected = what the trader would have received at the price just before the swap, with no fees and no price change
+    cost     = expected - what the trader received
+             = trading fees + price impact + other costs
+
+- Trading fees: what the pools' programs charged.
+- Price impact: how much the swap's own size moved the price against the trader.
+- Other costs: anything else that went missing between the trader and the pools, such as an app's fee.
+
+Every amount comes from Solana. The prices come from the trading program's record of the pool before the swap (see
+exact.py). CoinGecko's price is only used for a comparison, never for the cost.
 """
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, localcontext
+from itertools import pairwise
+from typing import TYPE_CHECKING
 
-HUNDRED = Decimal(100)
+if TYPE_CHECKING:
+    from .exact import Fill
+
+PRECISION = 60
+OTHER_LIMIT = Decimal('0.05')  # more than this is not an app's fee: the money went somewhere we cannot see
 
 
 class NoPrice(Exception):
-    """There is no price we can trust. The message is safe to show to people."""
+    """There is no number we can trust. The message is safe to show to people."""
 
 
 @dataclass(frozen=True)
@@ -44,56 +59,59 @@ def candle_before(candles: Iterable[Candle], swap_time: int, oldest: int) -> Can
 
 
 @dataclass(frozen=True)
-class Cost:
-    expected: Decimal     # how much they would have received at the market price
-    shortfall: Decimal    # how much less they received. Below zero means they received more
-    percent: Decimal
-    usd: Decimal
-    margin_percent: Decimal
-    margin_usd: Decimal
+class Parts:
+    """All in the token received."""
+    expected: Decimal
+    fees: Decimal
+    impact: Decimal
+    other: Decimal
 
     @property
-    def measurable(self) -> bool:
-        """False if the difference is too small to tell apart from the margin of error."""
-        return abs(self.percent) > self.margin_percent
+    def total(self) -> Decimal:
+        return self.fees + self.impact + self.other
+
+    def share(self, amount: Decimal) -> Decimal:
+        return amount / self.expected
 
 
-def measure(paid: Decimal, received: Decimal, paid_price: Decimal, received_price: Decimal,
-            margin_percent: Decimal) -> Cost:
-    """Both prices are in US dollars, from just before the swap.
+def split(paid: Decimal, received: Decimal, fills: Sequence['Fill']) -> Parts:
+    """`fills` are the pools in order, from the token paid to the token received.
 
-    Trading fees are usually already part of the shortfall, so never add them again. Network fees and tips are not.
+    Each amount is turned into the token received at the prices just before the swap, so the parts add up exactly:
+    expected - received = fees + impact + other.
     """
-    if not all(value.is_finite() and value > 0 for value in (paid, received, paid_price, received_price)):
-        raise NoPrice('An amount or price is missing.')
-    if not margin_percent.is_finite() or margin_percent < 0:
-        raise ValueError('the margin of error cannot be below zero')
-    expected = paid * paid_price / received_price
-    shortfall = expected - received
-    return Cost(expected, shortfall, shortfall / expected * HUNDRED, shortfall * received_price, margin_percent,
-                expected * received_price * margin_percent / HUNDRED)
-
-
-@dataclass(frozen=True)
-class Total:
-    usd: Decimal
-    margin_usd: Decimal
-    measured: int
-    too_small: int  # part of `measured`. These are still included in the total
-    skipped: int
-
-    @property
-    def complete(self) -> bool:
-        return self.skipped == 0
-
-
-def total(costs: Sequence[Cost], skipped: int) -> Total:
-    """Add up every measured swap, including better prices and differences that are too small to measure one by one.
-
-    Leaving those out would make the total look worse than it was. Margins are added together, because errors can be
-    related and may not cancel out.
-    """
-    if skipped < 0:
-        raise ValueError('skipped cannot be below zero')
-    return Total(sum((cost.usd for cost in costs), Decimal(0)), sum((cost.margin_usd for cost in costs), Decimal(0)),
-                 len(costs), sum(not cost.measurable for cost in costs), skipped)
+    if not fills:
+        raise NoPrice('There are no pools to measure.')
+    if paid < fills[0].given:
+        raise NoPrice('Someone else paid part of this swap.')
+    if received > fills[-1].out:
+        raise NoPrice('This wallet received more than the pools paid out.')
+    for earlier, later in pairwise(fills):
+        if later.given > earlier.out:
+            raise NoPrice('Money was added between the pools.')
+    for fill in fills:
+        if not (fill.price > 0 and fill.given >= fill.traded > 0 and fill.gross >= fill.out > 0):
+            raise NoPrice('A pool\'s amounts cannot be used.')
+    with localcontext() as context:
+        context.prec = PRECISION
+        later = [Decimal(1)] * (len(fills) + 1)  # later[i]: one token paid into pool i, in the token received
+        for i in range(len(fills) - 1, -1, -1):
+            later[i] = fills[i].price * later[i + 1]
+        expected = paid * later[0]
+        fees = impact = Decimal(0)
+        other = (paid - fills[0].given) * later[0] + fills[-1].out - received
+        for i, fill in enumerate(fills):
+            fees += (fill.given - fill.traded) * later[i] + (fill.gross - fill.out) * later[i + 1]
+            impact += fill.traded * later[i] - fill.gross * later[i + 1]
+            if i + 1 < len(fills):
+                other += (fill.out - fills[i + 1].given) * later[i + 1]
+        parts = Parts(expected, fees, impact, other)
+        if other > expected * OTHER_LIMIT:
+            raise NoPrice('More than 5% of this swap went somewhere other than the pools, such as another program or '
+                          'account, so we cannot measure it.')
+        rounding = sum((fill.rounding for fill in fills), Decimal(0))
+        if impact < -rounding * expected:
+            raise NoPrice('The pools gave more than their own prices allow.')
+        if abs(expected - received - parts.total) > expected * Decimal('1e-40'):  # pragma: no cover - a coding error
+            raise AssertionError('the parts do not add up')
+        return parts
