@@ -11,7 +11,7 @@ import pytest
 from solders.pubkey import Pubkey
 
 from swapcost.cost import NoPrice
-from swapcost.exact import BUY, ORCA, PUMPSWAP, SELL, TRADED, exact_price, read_fill, records
+from swapcost.exact import BUY, ORCA, PUMPSWAP, SELL, TRADED, exact_price, read_fill, records, state_after
 from swapcost.swaps import SOL
 
 
@@ -348,3 +348,27 @@ def test_failed_transactions_and_missing_details_are_refused():
     refused({}, 'log is missing')
     refused(good, 'both tokens', paid=key(4))
     refused(good, 'both tokens', paid=SOL, received=SOL)
+
+
+# ------------------------------------------------------------------------------------- the pool after a trade
+def test_the_numbers_after_a_trade_match_the_next_trades_numbers_before():
+    """What the final test compares: a buy, then a sell priced on the pool the buy left behind."""
+    first = read_fill(pump_tx(buy()), POOL, SOL, TOKEN)
+    base, effective = first.state_after
+    vault = effective - VIRTUAL
+    second = read_fill(pump_tx(sell(tokens=base, vault=vault), tokens=base, vault=vault), POOL, TOKEN, SOL)
+    assert second.state_before == first.state_after
+    assert state_after(pump_tx(buy()), POOL) == first.state_after
+    assert state_after(pump_tx(sell()), POOL) == read_fill(pump_tx(sell()), POOL, TOKEN, SOL).state_after
+
+
+def test_the_last_record_counts_when_a_transaction_traded_twice():
+    twice = tx(log(PUMPSWAP, buy(), sell()))
+    assert state_after(twice, POOL) == read_fill(pump_tx(sell()), POOL, TOKEN, SOL).state_after
+    assert state_after(orca_tx(orca(before=4, after=3)), POOL) == (3 << 64,)
+
+
+def test_no_record_for_the_pool_means_no_numbers():
+    assert state_after(tx(log(PUMPSWAP, buy(pool=OTHER_POOL))), POOL) is None
+    assert state_after(tx(log(FAKE, buy())), POOL) is None
+    assert state_after({'meta': {}}, POOL) is None

@@ -117,14 +117,16 @@ def _whole(units: int, decimals: int) -> Decimal:
     return Decimal(units).scaleb(-decimals)
 
 
-def _pump(raw: bytes, held: dict[str, int], paid: str, received: str, decimals: dict[str, int]) -> Fill:
+def _pump_numbers(raw: bytes) -> tuple[bool, int, int, int, int, int, int, int, int, int, int]:
+    """(buy, amount, base, vault, virtual, first, lp_bps, lp_fee, protocol_bps, with_lp, last) from a PumpSwap record.
+
+    The protocol fee is read too, but only its rate is needed later."""
     buy = raw[:8] == BUY
-    base_mint, quote_mint = (received, paid) if buy else (paid, received)
     c = _Cursor(raw, 16)
     amount = c.number()            # tokens bought, or tokens sold
     c.take(24)                     # the trader's limit and the trader's balances
     base, vault = c.number(), c.number()
-    first, lp_bps, lp_fee, protocol_bps, protocol_fee, with_lp, last = (c.number() for _ in range(7))
+    first, lp_bps, lp_fee, protocol_bps, _protocol_fee, with_lp, last = (c.number() for _ in range(7))
     c.take(32 * 7 + 16)            # the pool and six other addresses, then the coin creator's fee rate and fee
     if buy:
         c.take(1 + 8 * 5)          # volume tracking (one flag and four numbers) and the trader's minimum
@@ -135,6 +137,12 @@ def _pump(raw: bytes, held: dict[str, int], paid: str, received: str, decimals: 
             c.take(size)
     if c.left:
         virtual = c.number(16, signed=True)
+    return buy, amount, base, vault, virtual, first, lp_bps, lp_fee, protocol_bps, with_lp, last
+
+
+def _pump(raw: bytes, held: dict[str, int], paid: str, received: str, decimals: dict[str, int]) -> Fill:
+    buy, amount, base, vault, virtual, first, lp_bps, lp_fee, protocol_bps, with_lp, last = _pump_numbers(raw)
+    base_mint, quote_mint = (received, paid) if buy else (paid, received)
     effective = vault + virtual
     if held != {base_mint: base, quote_mint: vault} or base <= 0 or effective <= 0 or amount <= 0:
         raise NoPrice('The trade record does not match the pool\'s balances.')
@@ -168,7 +176,7 @@ def _pump(raw: bytes, held: dict[str, int], paid: str, received: str, decimals: 
         listed = (amount, out)
         price, after = Decimal(effective) / base, Decimal(effective - with_lp) / (base + amount)
         state_after = (base + amount, effective - with_lp)
-    if not 0 <= lp_bps <= 10_000 or not 0 <= protocol_bps <= 10_000 or protocol_fee < 0:
+    if not 0 <= lp_bps <= 10_000 or not 0 <= protocol_bps <= 10_000:
         raise NoPrice('The trade record\'s fees cannot be used.')
     return _fill('PumpSwap', price, after, units, listed, paid, received, decimals, (base, effective), state_after)
 
@@ -208,6 +216,23 @@ def _fill(program: str, price: Decimal, after: Decimal, units: tuple[int, int, i
                 _whole(gross, decimals[received]), _whole(out, decimals[received]),
                 (_whole(listed[0], decimals[paid]), _whole(listed[1], decimals[received])),
                 Decimal(SLACK) / traded + Decimal(SLACK) / gross, state_before, state_after)
+
+
+def state_after(tx: dict[str, Any], pool: str) -> tuple[int, ...] | None:
+    """The pool's numbers just after the last trade this transaction made in it, or None if it made none.
+
+    Used by the final test, to check one transaction's "before" against the previous transaction's "after".
+    """
+    address = bytes(Pubkey.from_string(pool))
+    last = None
+    for program, raw in records((tx.get('meta') or {}).get('logMessages') or []):
+        if program == PUMPSWAP and raw[:8] in (BUY, SELL) and raw[PUMP_POOL:PUMP_POOL + 32] == address:
+            buy, amount, base, vault, virtual, *_, with_lp, _last = _pump_numbers(raw)
+            effective = vault + virtual
+            last = (base - amount, effective + with_lp) if buy else (base + amount, effective - with_lp)
+        elif program == ORCA and raw[:8] == TRADED and raw[8:40] == address:
+            last = (_Cursor(raw, 57).number(16),)
+    return last
 
 
 def read_fill(tx: dict[str, Any], pool: str, paid: str, received: str) -> Fill:
