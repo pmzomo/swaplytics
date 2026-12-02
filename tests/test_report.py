@@ -201,6 +201,8 @@ def test_a_full_report_with_totals_that_add_up():
 def test_a_price_that_moved_fast_before_the_swap_is_pointed_out():
     result = run(FakeGecko(legs(), last=(D(10_300), 4)), FakeChain({'sig': buy_tx()}))
     assert result['swaps'][0]['check'] == {'gap': '3', 'age': 4, 'fast': True} and result['summary']['fast'] == 1
+    result = run(FakeGecko(legs(), last=(D(9_700), 2)), FakeChain({'sig': buy_tx()}))
+    assert result['swaps'][0]['check'] == {'gap': '-3', 'age': 2, 'fast': True}  # a move in the trader's favour too
     result = run(FakeGecko(legs(), last=None), FakeChain({'sig': buy_tx()}))
     assert result['swaps'][0]['check'] == {'gap': None, 'age': None, 'fast': False}
 

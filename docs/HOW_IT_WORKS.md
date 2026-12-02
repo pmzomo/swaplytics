@@ -1,0 +1,324 @@
+# How SwapReceipt works, and how we tested it
+
+This is the full explanation. The website has a shorter version at `/how`, and the README has a summary.
+
+**Contents**
+
+1. [What we measure](#1-what-we-measure)
+2. [Why we use the pool's own record](#2-why-we-use-the-pools-own-record)
+3. [Reading PumpSwap records](#3-reading-pumpswap-records)
+4. [Reading Orca records](#4-reading-orca-records)
+5. [Trusting a record](#5-trusting-a-record)
+6. [Splitting the cost](#6-splitting-the-cost)
+7. [When we do not give a number](#7-when-we-do-not-give-a-number)
+8. [Dollar values](#8-dollar-values)
+9. [What CoinGecko does](#9-what-coingecko-does)
+10. [Speed](#10-speed)
+11. [Limits](#11-limits)
+12. [Test results](#12-test-results)
+13. [Mistakes we found and fixed](#13-mistakes-we-found-and-fixed)
+
+## 1. What we measure
+
+For one swap, the wallet paid an amount of one token and received an amount of another. Both come from the wallet's
+balance changes over the whole transaction, read from Solana. If SOL is part of the swap, network fees, tips, deposits
+and SOL sent to other accounts are taken out first and shown on their own. SOL and wrapped SOL count as the same asset.
+
+The price just before the swap comes from the trading program's own record of the trade. At that price, with no costs,
+the payment was worth an amount of the token received:
+
+```
+expected = amount paid x price just before the swap (tokens received for one token paid)
+cost     = expected - amount received
+cost %   = cost / expected x 100
+```
+
+The cost is split into three parts, which add up to it exactly:
+
+- **Trading fees:** every fee the pool's program took. On PumpSwap: the fee for the people who provide the pool's money,
+  the protocol fee, and the token creator's fee if there is one. On Orca: the pool's fee and the protocol fee.
+- **Price impact:** the gap between the pool's price just before the swap and the average price the swap got, before
+  fees. A bigger swap moves the price further.
+- **Other costs:** anything that did not reach a pool, or did not reach the wallet, such as a trading app's fee taken
+  from the swap.
+
+## 2. Why we use the pool's own record
+
+Our first plan was to measure costs against CoinGecko's last price before each swap, from candles that finished at least
+one second before it. Before using it, we tested it. For every trade in the test, we compared CoinGecko's last price
+with the exact price just before the trade, from the trading program's own record. The limit we set in advance was a
+middle difference of 0.10%. These trades helped us make the rules, so they are not the final test sample.
+
+| Pools | Trades | Middle difference | 9 in 10 within | Within 0.10% |
+|---|---:|---:|---:|---:|
+| PumpSwap, 24 pools, mostly newer tokens | 83 | **1.01%, fails** | 39.8% | 1 |
+| Orca, the first 12 pools listed by CoinGecko | 95 | **0.036%, passes** | 0.20% | 75 |
+| SOL and USDC on Orca | 32 | **0.030%, passes** | 0.04% | 31 |
+
+- For PumpSwap, CoinGecko's error was almost as big as the cost. With exact prices, the middle cost was 1.19%, and
+  every cost was between 0.8% and 8.9%. With CoinGecko's prices, the same trades seemed to cost from -5.9% to 97.9%.
+- Five sales came just after a crash. CoinGecko's price was 8 to 47 times the trade's price, and in four of them it was
+  about a second old. A crash must never look like a hidden cost.
+- A trade's own price can never be used to measure its cost: in all 100 trades we checked, the value paid and the value
+  received matched exactly, because the price was worked out from those amounts.
+
+We chose to use exact prices from the trading programs' records, for the two services we can read: PumpSwap and Orca.
+CoinGecko finds the trades and pools, gives dollar values and token names, and its last price becomes a check. The
+other choice was to use CoinGecko's prices only for major tokens that passed, which would have skipped most PumpSwap
+trades.
+
+## 3. Reading PumpSwap records
+
+PumpSwap (program `pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA`) writes a `BuyEvent` or `SellEvent` for every trade.
+The layout is published in [pump-fun/pump-public-docs](https://github.com/pump-fun/pump-public-docs), in
+`idl/pump_amm.json`. We read the fields from the start, because new fields are added at the end. Real records are
+already 8 bytes longer than the published layout.
+
+The record holds the pool's two balances just before the trade: the token (`pool_base_token_reserves`) and the quote
+token, usually SOL (`pool_quote_token_reserves`). PumpSwap also prices on an extra amount of the quote token,
+`virtual_quote_reserves`, a signed 16 byte number that can be negative since 30 September 2026. The price uses the
+"effective" quote balance:
+
+```
+effective quote = pool_quote_token_reserves + virtual_quote_reserves
+price of 1 token, in the quote token = effective quote / pool_base_token_reserves      (in whole tokens)
+```
+
+For a buy, the price is turned over: tokens received for one quote token paid. A record always shows the amounts that
+its own trade was priced on.
+
+Without `virtual_quote_reserves`, a simple constant product check gave sells a fee of -6.7%. With it, all 37 sells in
+our first sample were exact.
+
+Each record also lists the amounts and fees:
+
+| | Paid into the pool | Swapped | Pool paid out, before fees | Sent to the trader |
+|---|---|---|---|---|
+| Buy | total quote paid, with every fee | quote that reached the curve | tokens out | tokens out |
+| Sell | tokens in | tokens in | quote out | quote out, after every fee |
+
+In a `BuyEvent`, two of the amount fields swap places depending on which buy instruction was used. We find the amount
+that reached the curve as `quote_amount_in_with_lp_fee - lp_fee`, which must equal one of them, and the total paid is
+the other.
+
+## 4. Reading Orca records
+
+Orca's Whirlpool program (`whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc`) writes a `Traded` record for every trade. Its
+layout is in [orca-so/whirlpools](https://github.com/orca-so/whirlpools), in `programs/whirlpool/src/events.rs`. It
+holds the pool, the direction, the square root of the price before and after the trade (as 64.64 fixed point numbers),
+the amounts in and out, any transfer fees, the pool's fee and the protocol fee.
+
+```
+price of token A in token B = (square root / 2^64)^2 x 10^(decimals of A - decimals of B)
+```
+
+For a trade from B to A, the price is turned over. The two fees are both taken from what was paid in, so the amount
+swapped is the amount in minus both fees. Token A is always the token whose address comes first by its bytes, and the
+direction must match that order.
+
+## 5. Trusting a record
+
+Any program can write a line of data into a transaction's log, so a record could be fake. We only use one when every
+check passes:
+
+1. **The right program wrote it.** Programs can only write lines that start with "Program log:" or "Program data:".
+   They cannot write the lines that show a program starting or ending. So we follow those lines to know which program
+   was running when each record was written. If the starting and ending lines do not match up, or Solana cut the log
+   short, we use nothing from it.
+2. **It is the only record for that pool** in the transaction.
+3. **It matches Solana.** For PumpSwap, the pool's two token balances before the transaction must equal the balances in
+   the record. For Orca, the order of the two tokens must match the direction.
+4. **The amounts fit the price.** For PumpSwap, what the pool paid out must equal what its formula gives for the amount
+   swapped, to within 2 whole units of rounding. For Orca, the average price must lie between the price before and after the trade, to
+   within 2 units. Transfer fees must be zero.
+5. **CoinGecko lists the same amounts** for that pool's trade, to within 1 part in a billion.
+
+When a swap goes through several pools, we follow them from the token paid to the token received. Every pool must be
+used exactly once.
+
+## 6. Splitting the cost
+
+For a route through pools `0` to `n - 1`, each pool's record gives: `given` (paid into the pool, with fees taken from it),
+`traded` (the part actually swapped), `gross` (what the pool paid out, before fees taken from it) and `out` (what was
+sent on). `later[i]` is the value of one token paid into pool `i`, in the final token, at the prices just before the
+swap: the product of the prices of pools `i` to `n - 1`.
+
+```
+expected = paid x later[0]
+fees     = sum over pools of (given - traded) x later[i] + (gross - out) x later[i + 1]
+impact   = sum over pools of traded x later[i] - gross x later[i + 1]
+other    = (paid - given[0]) x later[0]
+         + sum over pools before the last of (out[i] - given[i + 1]) x later[i + 1]
+         + out[n - 1] - received
+```
+
+These always add up: `fees + impact + other = expected - received`. We work with 60 significant digits, and the code
+stops if the parts ever differ from the total by more than 1 part in 10^40.
+
+## 7. When we do not give a number
+
+We never guess. A swap that cannot be measured is listed with its reason, and never counted in the totals.
+
+| Reason | When |
+|---|---|
+| Not a swap | CoinGecko lists a trade, but this wallet did not pay one token and receive another |
+| Failed | The transaction failed, so nothing was swapped |
+| Unsupported | It used a trading service we cannot read yet (anything but PumpSwap and Orca) |
+| Token fee | A Token-2022 token has any transfer fee setting, or we cannot tell |
+| Route | The pools do not form one path from the token paid to the token received |
+| Record | No usable record, or it failed one of the checks in section 5 |
+| CoinGecko differs | CoinGecko and the pool's record list different amounts |
+| Split | Someone else paid part of the swap, the wallet received more than the pools paid out, money was added between pools, more than 5% went somewhere other than the pools, or the pools gave more than their own prices allow |
+| Too small | Rounding could change the cost by more than 0.01% of the swap |
+| Many assets, SOL too, separate transfer | We cannot tell which amounts were part of the swap |
+| Deposit moved | An account deposit was paid by one wallet and returned to another |
+| Not signed | This wallet did not sign the transaction, so it may be a scheduled or limit order |
+
+The 5% limit is there because an app's fee is usually around 1%. More than 5% is more likely a payment hidden in the
+same transaction than a cost of the swap.
+
+## 8. Dollar values
+
+We only turn an amount into dollars through SOL or a dollar stablecoin (USDC, USDT, PYUSD or USDG) that the swap paid
+or received on the way. We follow the route from the token paid until we reach one of them, using the pools' exact
+prices, and multiply by that coin's dollar price from CoinGecko's hourly price history. A point more than 90 minutes
+from the swap is not used. A token's own price never sets its dollar value, so a thin or manipulated market cannot
+inflate a report.
+
+If no pool on the way used SOL or a stablecoin, the swap has no dollar value. Its cost is still shown, but it is left
+out of the dollar totals, and the report says how many swaps that affects. The dollar parts of each swap are rounded so
+that they add up to the rounded total.
+
+## 9. What CoinGecko does
+
+- **Finds the swaps:** the wallet's trades on Solana in the chosen period, with the pools and trading services they
+  used. A report covers up to 200 transactions. Swaps from the last 10 minutes are not included, because CoinGecko
+  needs a few minutes to list them.
+- **Names the tokens.**
+- **Gives dollar prices** for SOL and the stablecoins.
+- **Checks the exact price:** its last price before the swap in the same pool, from candles of one second. If it is more
+  than 2% from the exact price, we mark the swap "price moving fast". The cost starts from the pool's price just
+  before the swap, so any move before that is not part of it, and the swap may have cost more than shown.
+
+**A finding:** on Orca, CoinGecko's usual gap from the exact price matched each pool's fee. This suggests that
+CoinGecko's price is the last trade's price, including that trade's fee.
+
+| Orca pool | Usual gap | Pool's fee |
+|---|---:|---:|
+| HONEY | 0.294% | 0.30% |
+| ZEC | 0.157% | 0.16% |
+| TRUMP | 0.050% | 0.05% |
+| JLP | 0.016% | 0.02% |
+
+## 10. Speed
+
+A 30 day report for a busy wallet reads up to 200 transactions. Solana's public server refused about half of our
+requests even at 2 a second, so we read from two servers at once: PublicNode at up to 5 requests a second, and Solana's
+public server at up to 2. When one server says it does not have a transaction, or refuses a request, we ask the other.
+Every server must report Solana mainnet's genesis hash before we use it.
+
+Copies of public data are kept, so later reports are faster: transactions and CoinGecko's candles for 30 days, whether
+a token can charge a transfer fee for up to a year (a day if it can), token names for a day, dollar prices for 10
+minutes, and CoinGecko's list of a wallet's trades for 2 minutes.
+
+## 11. Limits
+
+- **Trades just before the swap.** The cost starts from the pool's price just before the swap. If someone traded just
+  before it and moved the price, that is not counted. We never say that a swap was attacked.
+- **Better routes.** We cannot say whether another app or route would have been cheaper.
+- **Failed transactions** are not included, because CoinGecko only lists swaps that went through.
+- **Other services.** Only PumpSwap and Orca pools are measured. In our development sample, the largest group we could
+  not read was pump.fun's own curve, which tokens use before they move to PumpSwap.
+- **Dollar values** use SOL's nearest hourly price, so a dollar amount can be off by as much as SOL moved in that hour.
+  The percentages do not depend on it.
+
+## 12. Test results
+
+### Automated tests
+
+The project has over 300 automated tests: the records, the cost split, every refusal, the CoinGecko and Solana readers,
+the website and the page's number formatting. We also broke protections on purpose, one at a time, in a copy of the
+project, to check that the tests catch each one:
+
+| When | Part | Protections broken | Caught |
+|---|---|---:|---:|
+| 1 December | Reading swap amounts, and the first cost calculation | 42 | 41, and the other change made no difference |
+| 2 December | Reading PumpSwap and Orca records (`exact.py`) | 24 | 24 |
+| 2 December, at the end | The whole project: costs, reports, CoinGecko, Solana, the website and the page's number formatting | 47 | 47 |
+
+In the last round the tests first missed 2 of the 47. A big price gap in the trader's favour was not marked as "price
+moving fast", and a request's declared size was only checked while it was being read. We added a test for each, and
+both are now caught.
+
+### The data check, 2 December 2026
+
+| Question | Result |
+|---|---|
+| Do wallet trades work on Solana? | Yes. All 25 known trades were found by searching around their exact time. |
+| Does it find every swap? | In one day for 5 quiet wallets, it found all 29 swaps that our code found. |
+| Do candles go back 30 days? | Yes, for pools that people used at the time: 97.5% (of 40), 82.5% (of 40), 80% (of 25) and 95% (of 20) of real swaps from 1, 7, 30 and 60 days ago had a recent price. |
+| Do at least 80% of swaps have a price from the last 60 seconds? | Yes: 95 of 100. |
+| Do CoinGecko's amounts match the records? | Yes: 254 of 254. |
+
+### The development sample
+
+These transactions were used to build the rules, so they prove less than the final test. All 94 PumpSwap trades and
+all 96 Orca trades in it fit their records, and CoinGecko listed the same amounts for every one. In 245 transactions
+from wallets found through CoinGecko:
+
+| Result | Transactions |
+|---|---:|
+| Measured: 89 PumpSwap, 20 Orca | 109 |
+| CoinGecko lists a trade, but the wallet did not pay one token and receive another | 73 |
+| A service we cannot read yet (12 on pump.fun's curve, 3 on Raydium's concentrated pools, others) | 24 |
+| Other reasons | 39 |
+
+The middle cost was 0.99%, almost all of it trading fees. The middle price impact was 0.005%, and the largest was 7.9%.
+Other costs were zero, apart from app fees of about 1%. A full 30 day report for one real wallet measured 72 of its 72
+swap transactions in 29 seconds.
+
+### The final test
+
+The rules are written at the top of `tools/final_test.py`, and were committed on 2 December 2026 before any of its data
+existed. The sample is 800 transactions from pools and wallets that were not used during development: 6 trades from each
+of the first 5 pools on 6 of CoinGecko's pool pages and 20 more Orca pools, their wallets, and up to 4 transactions per
+wallet. A transaction goes in the first half if the first byte of the SHA-256 of its id is even. The second half stays
+sealed until the rules are final.
+
+1. **Price before equals the price after the previous trade.** For each pool in a measured swap, we find the latest
+   earlier transaction that traded in that pool, read the pool's numbers after it, and compare them with the numbers
+   before our swap. This uses a different transaction, and no CoinGecko data. Pass: at least 100 comparisons, a middle
+   difference of at most 0.10%, and at least 95% within 0.10%.
+2. **CoinGecko and the records agree.** Pass: at most 1% of the records read list different amounts.
+3. **Every cost adds up.** Pass: all of them.
+4. **Coverage:** the share of transactions measured, and why the rest were not. Reported, not passed or failed.
+5. **Speed:** full 30 day reports for the first 5 wallets in the first half with at most 200 transactions. Pass: each
+   under 120 seconds.
+
+FINAL_TEST_RESULTS
+
+## 13. Mistakes we found and fixed
+
+We kept a record of every mistake, because each one changed a rule.
+
+- **A SOL price 101% too high.** In our first sample, one wallet paid an account deposit and another wallet got it back,
+  so the SOL amount was wrong. These transactions are now refused as "deposit moved". This sample shaped the fix, so it
+  does not prove it works on its own.
+- **A trade's own price.** A trade's price is worked out from its own amounts, so it can never show a cost. We never use
+  it.
+- **Old candles.** Our first check of how far back candles go used today's busiest pools, which can be very new, and
+  found almost no older candles. We kept that result, committed new rules that use pools people used at the time, and
+  only then ran the new check.
+- **The PumpSwap extra amount.** We first read `virtual_quote_reserves` from the end of the record and as an unsigned
+  number. The published layout says to read from the start, and it is signed. Fixed.
+- **49 bytes instead of 41.** We skipped too many bytes after the buy's volume fields, in both the code and the test that
+  builds records. Real records caught it, because the pool balances no longer matched Solana.
+- **Money going elsewhere.** One Orca swap sent 99.9% of the output to another account. Any swap with more than 5% going
+  elsewhere is now refused.
+- **Slow reports.** A 30 day report took 166 seconds, because Solana's public server refused about half of our requests.
+  With two servers, and asking the other when one refuses or says it is missing, the same report took 29 seconds.
+- **The final test's collection crashed twice**, before anything was saved, so no results were seen. The first time, a
+  server refused a request for older history that the other server could answer. The second time, an earlier
+  transaction's log had been cut short. If an earlier transaction cannot be read, we cannot tell whether it traded in
+  the pool, so that comparison is now dropped rather than made against an older trade. The rules and checks did not
+  change.

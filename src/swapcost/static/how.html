@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>How it works: SwapReceipt</title>
+  <meta name="description" content="How SwapReceipt works out the trading fees, price impact and other costs of a Solana swap, and how we tested it.">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+  <a class="brand" href="/"><img src="/static/icon.svg" alt="" width="30" height="30">SwapReceipt</a>
+  <nav aria-label="Main"><a href="/">Report</a><a href="/how" aria-current="page">How it works</a></nav>
+</div></header>
+
+<main id="main" class="wrap prose">
+  <div class="intro">
+    <h1>How it works</h1>
+    <p class="lead">When you swap tokens, your wallet shows the network fee. The real cost is usually bigger: pools charge
+      trading fees, and a big swap moves the price against you. SwapReceipt works these out for each swap, from the
+      record that the trading program wrote at the moment of the swap.</p>
+  </div>
+
+  <h2 id="parts">What the report shows</h2>
+  <p>For each swap, we start from the pool's price just before the swap. At that price, with no costs, what you paid was
+    worth a certain amount of the token you got. The difference between that amount and what you actually received is
+    the cost. We split it into three parts:</p>
+  <dl class="defs">
+    <div><dt><span class="key fees" aria-hidden="true"></span>Trading fees</dt>
+      <dd>Every fee the pool's program took. On PumpSwap: the fee for the people who provide the pool's money, the
+        protocol fee, and the token creator's fee if there is one. On Orca: the pool's fee and the protocol fee.</dd></div>
+    <div><dt><span class="key impact" aria-hidden="true"></span>Price impact</dt>
+      <dd>A pool's price gets worse as a swap gets bigger. This is the gap between the pool's price just before your
+        swap and the average price your swap got, before fees.</dd></div>
+    <div><dt><span class="key other" aria-hidden="true"></span>Other costs</dt>
+      <dd>Anything that did not reach a pool, or did not reach you. For example, a trading app may keep 1% of what you
+        swap.</dd></div>
+  </dl>
+  <p>Network fees, tips, account deposits and SOL sent to other accounts in the same transaction are listed on their own,
+    under "Also paid". They are not part of the hidden cost.</p>
+
+  <h3>An example with round numbers</h3>
+  <p>The pool's record says its price just before your swap was 150 USDC for 1 SOL. You paid 2 SOL, which at that price
+    is worth 300.00 USDC. You received 296.70 USDC, so the swap cost 3.30 USDC, or 1.1%:</p>
+  <div class="table-scroll"><table>
+    <thead><tr><th scope="col">Part</th><th scope="col" class="num">USDC</th></tr></thead>
+    <tbody>
+      <tr><td>Trading fees</td><td class="num">0.75</td></tr>
+      <tr><td>Price impact</td><td class="num">0.45</td></tr>
+      <tr><td>Other costs (an app's fee)</td><td class="num">2.10</td></tr>
+      <tr><th scope="row">Cost</th><td class="num"><strong>3.30</strong></td></tr>
+    </tbody>
+  </table></div>
+  <p>Each swap in a report has a "How this was worked out" section with its own numbers, and a link to the transaction
+    on Solana Explorer.</p>
+
+  <h2 id="why">Why we use the pool's own record</h2>
+  <p>We first measured costs against CoinGecko's last price before each swap. To check that price, we compared it with
+    the exact price just before each trade, from the trading program's own record. Our limit was a middle difference of
+    0.10%.</p>
+  <div class="table-scroll"><table>
+    <thead><tr><th scope="col">Pools</th><th scope="col" class="num">Trades</th><th scope="col" class="num">Middle difference</th><th scope="col" class="num">9 in 10 within</th><th scope="col" class="num">Within 0.10%</th></tr></thead>
+    <tbody>
+      <tr><td>PumpSwap, 24 pools, mostly newer tokens</td><td class="num">83</td><td class="num">1.01%, fails</td><td class="num">39.8%</td><td class="num">1</td></tr>
+      <tr><td>Orca, the first 12 pools listed by CoinGecko</td><td class="num">95</td><td class="num">0.036%, passes</td><td class="num">0.20%</td><td class="num">75</td></tr>
+      <tr><td>SOL and USDC on Orca</td><td class="num">32</td><td class="num">0.030%, passes</td><td class="num">0.04%</td><td class="num">31</td></tr>
+    </tbody>
+  </table></div>
+  <p>For major tokens, CoinGecko's price was close. For new tokens, whose price can change every second, the error was
+    as big as the cost we wanted to measure. With exact prices, the middle cost of these PumpSwap trades was 1.19%. With
+    CoinGecko's prices, the same trades seemed to cost anything from -5.9% to 97.9%. Five sales came just after a crash,
+    when CoinGecko's price was 8 to 47 times the trade's price. A crash must never look like a hidden cost.</p>
+  <p>So the report uses the price from the pool's own record, and uses CoinGecko's price only as a check.</p>
+
+  <h2 id="records">How we read the records</h2>
+  <p><strong>PumpSwap</strong> writes a record of every buy and sell. It includes the pool's two balances just before the
+    trade, and every fee. The price is the second token's balance divided by the first token's balance. PumpSwap also
+    adds an extra amount of the second token, called <code>virtual_quote_reserves</code>, which can be negative since
+    30 September 2026. Without it, sells seemed to have negative fees. With it, the price fits every trade we checked.
+    The layout of the record is in <a href="https://github.com/pump-fun/pump-public-docs" rel="noopener">PumpSwap's
+    public docs</a>.</p>
+  <p><strong>Orca</strong> writes a record called <code>Traded</code> for every trade. It includes the pool's price
+    before and after the trade, and its two fees. The layout is in
+    <a href="https://github.com/orca-so/whirlpools" rel="noopener">Orca's open source code</a>.</p>
+  <p>A swap that goes through several pools has a record for each one. We follow the pools from the token you paid to the
+    token you received, and multiply their prices.</p>
+
+  <h2 id="trust">How we know a record is real</h2>
+  <p>Any program can write text into a transaction's log, including a fake record. We only use a record when:</p>
+  <ul>
+    <li>the log shows that PumpSwap's or Orca's own program wrote it. We follow which program was running at each line
+      of the log.</li>
+    <li>it is the only record for that pool in the transaction.</li>
+    <li>it matches Solana: the pool's balances for PumpSwap, or the order of the pool's two tokens for Orca.</li>
+    <li>the amounts traded fit the price, to within the rounding of whole units.</li>
+    <li>CoinGecko lists the same amounts for that pool's trade.</li>
+  </ul>
+  <p>If Solana cut the log short, we do not use it.</p>
+
+  <h2 id="refused">When we do not give a number</h2>
+  <p>We never guess. A swap is listed as "not measured", with the reason, when:</p>
+  <ul>
+    <li>it used a trading service we cannot read yet. Today that is anything other than PumpSwap and Orca.</li>
+    <li>the wallet did not pay one token and receive another. CoinGecko may list a trade whose other side went to a
+      different wallet.</li>
+    <li>more than 5% of the swap went somewhere other than the pools. That could be a payment, not a cost.</li>
+    <li>rounding could change the cost by more than 0.01% of the swap. This happens with very small swaps.</li>
+    <li>one of the tokens can charge a fee on every transfer.</li>
+    <li>someone else paid part of the swap, the amounts do not fit together, or the pools gave more than their own
+      prices allow.</li>
+  </ul>
+  <p>Swaps that were not measured are never in the totals, and the report always says how many there were.</p>
+
+  <h2 id="dollars">Dollar values</h2>
+  <p>We only turn an amount into dollars through SOL or a dollar stablecoin (USDC, USDT, PYUSD or USDG) that the swap
+    paid or received on the way. The dollar prices come from CoinGecko's hourly price history for SOL and those coins,
+    so a token's own price never sets its dollar value. If no pool on the way used one of them, the swap has no dollar
+    value. Its cost is still shown, but it is left out of the dollar totals.</p>
+  <p>SOL's dollar price is the nearest hourly point, so a dollar amount can be off by as much as SOL moved within that
+    hour. The percentages do not depend on it.</p>
+
+  <h2 id="coingecko">What CoinGecko does</h2>
+  <ul>
+    <li>It finds the wallet's swaps, and the pools and trading services they used.</li>
+    <li>It gives the tokens' names, and the dollar prices of SOL and stablecoins.</li>
+    <li>It gives its last price before each swap, from candles of one second. If that price is more than 2% from the
+      pool's exact price, we mark the swap "price moving fast". A change before a swap is not part of its cost, so that
+      swap may have cost more than shown.</li>
+  </ul>
+  <p>We also found that on Orca, CoinGecko's usual gap from the exact price matched each pool's fee. This suggests that
+    CoinGecko's price is the last trade's price, including that trade's fee.</p>
+  <div class="table-scroll"><table>
+    <thead><tr><th scope="col">Orca pool</th><th scope="col" class="num">Usual gap</th><th scope="col" class="num">Pool's fee</th></tr></thead>
+    <tbody>
+      <tr><td>HONEY</td><td class="num">0.294%</td><td class="num">0.30%</td></tr>
+      <tr><td>ZEC</td><td class="num">0.157%</td><td class="num">0.16%</td></tr>
+      <tr><td>TRUMP</td><td class="num">0.050%</td><td class="num">0.05%</td></tr>
+      <tr><td>JLP</td><td class="num">0.016%</td><td class="num">0.02%</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2 id="limits">What the report cannot tell you</h2>
+  <ul>
+    <li><strong>Trades just before yours.</strong> The cost starts from the pool's price just before your swap. If
+      someone traded just before you and moved the price, that is not counted. We never say that a swap was
+      attacked.</li>
+    <li><strong>Whether another app or route was cheaper.</strong> We do not know what they would have offered at that
+      moment.</li>
+    <li><strong>Failed transactions.</strong> CoinGecko only lists swaps that went through, so the network fees of failed
+      swaps are not shown.</li>
+    <li><strong>Other trading services.</strong> Swaps on pump.fun's own curve, Raydium, Meteora and others are listed as
+      not measured.</li>
+    <li><strong>Very busy wallets.</strong> A report covers up to 200 swap transactions, in the last 24 hours, 7 days or
+      30 days. Swaps from the last 10 minutes are not included yet.</li>
+  </ul>
+  <p>This is not financial or tax advice.</p>
+
+  <h2 id="tests">How we tested it</h2>
+  <ul>
+    <li>Over 290 automated tests. We also broke each protection on purpose, one at a time, to check that the tests
+      catch it.</li>
+    <li>In our development sample, all 94 PumpSwap trades and all 96 Orca trades fit their records, and CoinGecko listed
+      the same amounts for every one.</li>
+    <li>For the final test, we wrote the rules down before collecting any data. The sample of 800 transactions comes from
+      pools and wallets we did not use during development. It is split into two halves, and the second half stays
+      sealed until the rules are final.</li>
+  </ul>
+  <section id="final-test" aria-labelledby="final-title">
+    <h3 id="final-title">Final test, first half</h3>
+    <p class="muted">The results will appear here once the test has run.</p>
+  </section>
+
+  <h2 id="privacy">Privacy</h2>
+  <p>You never connect a wallet or sign anything: we only read public data. A finished report stays in memory for 10
+    minutes so this page can show it, and is then deleted. To make reports faster, we keep copies of public data from
+    Solana and CoinGecko for between 2 minutes and a year. We do not keep a list of who checked which address.</p>
+
+  <p><a class="button" href="/">Check a wallet</a></p>
+</main>
+
+<footer class="wrap">
+  <p>Swaps and prices from <a href="https://www.coingecko.com/en/api?utm_source=swapreceipt&amp;utm_medium=referral" rel="noopener">CoinGecko API</a>. Amounts and exact pool prices from Solana.</p>
+  <p>Not connected to or endorsed by CoinGecko, PumpSwap or Orca. This is not financial advice.</p>
+</footer>
+</body>
+</html>

@@ -9,10 +9,19 @@ description = "Measure what past token swaps on Solana really cost."
 requires-python = ">=3.11"
 license = "Apache-2.0"
 authors = [{ name = "Peter Nzomo", email = "pmzomo@gmail.com" }]
-dependencies = ["requests>=2.32,<3", "solana-chainkit==0.1.1", "solders>=0.26"]
+dependencies = [
+  "fastapi>=0.115,<1",
+  "requests>=2.32,<3",
+  "solana-chainkit==0.1.1",
+  "solders>=0.26",
+  "uvicorn>=0.30,<1",
+]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["httpx>=0.27,<1", "pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+swapcost = "swapcost.web:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/swapcost"]

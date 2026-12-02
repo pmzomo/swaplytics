@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SwapReceipt: what your Solana swaps really cost</title>
+  <meta name="description" content="See the trading fees and price changes your Solana swaps paid, worked out from each swap's own record.">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+  <a class="brand" href="/"><img src="/static/icon.svg" alt="" width="30" height="30">SwapReceipt</a>
+  <nav aria-label="Main"><a href="/" aria-current="page">Report</a><a href="/how">How it works</a></nav>
+</div></header>
+
+<main id="main" class="wrap">
+  <section id="start">
+    <div class="intro">
+      <h1>What did your swaps really cost?</h1>
+      <p class="lead">Your wallet shows the network fee. It does not show the trading fees, or how much your swap moved the price. Paste a Solana wallet address to see them, worked out from each swap's own record.</p>
+    </div>
+    <div id="alert" class="alert" role="alert" hidden></div>
+    <noscript><div class="alert">This page needs JavaScript to run.</div></noscript>
+    <form id="ask" class="card" novalidate>
+      <label for="wallet">Solana wallet address</label>
+      <input type="text" id="wallet" name="wallet" maxlength="60" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste an address" aria-describedby="wallet-hint" required>
+      <p class="hint" id="wallet-hint">We only read public data. You never connect a wallet or sign anything.</p>
+      <fieldset>
+        <legend>Period</legend>
+        <div class="choices">
+          <input type="radio" name="days" id="d1" value="1"><label for="d1">24 hours</label>
+          <input type="radio" name="days" id="d7" value="7" checked><label for="d7">7 days</label>
+          <input type="radio" name="days" id="d30" value="30"><label for="d30">30 days</label>
+        </div>
+      </fieldset>
+      <button class="button" type="submit">Show the costs</button>
+      <p class="hint">Up to 200 swaps. Swaps from the last 10 minutes are not included yet.</p>
+    </form>
+  </section>
+
+  <section id="working" class="card" aria-live="polite" hidden>
+    <h2 id="working-title" tabindex="-1">Working it out…</h2>
+    <progress id="bar" max="1"></progress>
+    <ol class="steps" id="steps">
+      <li data-step="trades">Finding the wallet's swaps with CoinGecko</li>
+      <li data-step="transactions">Reading each swap on Solana <span id="count"></span></li>
+      <li data-step="dollars">Adding dollar values from CoinGecko</li>
+    </ol>
+    <button type="button" class="button quiet" id="cancel">Stop</button>
+  </section>
+
+  <section id="result" hidden>
+    <div class="card receipt">
+      <p class="eyebrow" id="period"></p>
+      <h2 class="hero num" id="total" tabindex="-1"></h2>
+      <p class="muted" id="total-sub"></p>
+      <div class="bar" id="total-bar" role="img"></div>
+      <ul class="lines" id="parts"></ul>
+      <h3>Also paid</h3>
+      <ul class="lines" id="extras"></ul>
+      <div class="notes" id="notes"></div>
+    </div>
+    <div class="card">
+      <div class="list-top">
+        <h2 id="swaps-title">Swaps</h2>
+        <label class="small muted">Sort by <select id="sort"><option value="new">Newest first</option><option value="cost">Highest cost first</option></select></label>
+      </div>
+      <ul class="swaps" id="swaps"></ul>
+    </div>
+    <div class="card" id="skipped-card">
+      <h2 id="skipped-title"></h2>
+      <p class="muted small">We never guess. When something does not add up, or we cannot read a swap yet, it is listed here with the reason.</p>
+      <ul class="reasons" id="reasons"></ul>
+    </div>
+    <div class="buttons">
+      <button type="button" class="button quiet" id="csv">Download a spreadsheet (CSV)</button>
+      <button type="button" class="button quiet" id="again">Check another wallet</button>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap">
+  <p>Swaps and prices from <a href="https://www.coingecko.com/en/api?utm_source=swapreceipt&amp;utm_medium=referral" rel="noopener">CoinGecko API</a>. Amounts and exact pool prices from Solana.</p>
+  <p>Not connected to or endorsed by CoinGecko, PumpSwap or Orca. This is not financial advice.</p>
+</footer>
+</body>
+</html>
