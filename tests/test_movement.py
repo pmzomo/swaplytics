@@ -5,6 +5,7 @@ from decimal import localcontext
 import pytest
 
 from swapcost import movement
+from swapcost.chain import OutOfTime
 from swapcost.exact import BUY, PUMPSWAP, price_ratio, read_fill
 from swapcost.movement import Movement, NoMovement, measure
 from swapcost.swaps import SOL
@@ -178,3 +179,12 @@ def test_a_history_out_of_order_is_refused():
 def test_the_reasons_are_written_for_people():
     assert all(text.endswith('.') for text in movement.REASONS.values())
     assert D(movement.WINDOW) * D('0.4') == 10  # about 10 seconds of slots
+
+
+def test_a_look_back_that_runs_out_of_time_says_it_was_not_checked():
+    """Not that the pool could not be read: the report's time limit for market movement ran out."""
+    class Late:
+        def history(self, *_args):
+            raise OutOfTime('The time limit ran out.')
+
+    assert look(Late()) == NoMovement('not_checked')

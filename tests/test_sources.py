@@ -1,16 +1,17 @@
 """CoinGecko and Solana: every answer is checked before it is used, busy servers are retried, the key stays private."""
 import json
+import threading
 from datetime import UTC, datetime
 from decimal import Decimal as D
 from types import SimpleNamespace
 
 import pytest
 import requests
-from chainkit.rpc import RpcError
+from chainkit.rpc import RpcError, SolanaRpc
 from solders.keypair import Keypair
 
 from swapcost.cache import Cache
-from swapcost.chain import BATCH, LIMITED, MAINNET, Chain, ChainError, slim
+from swapcost.chain import BATCH, LIMITED, MAINNET, Chain, ChainError, OutOfTime, slim
 from swapcost.exact import PUMPFUN
 from swapcost.gecko import Gecko, GeckoBusy, GeckoError, Leg, TooMany, clean, parse_leg, price_near
 from swapcost.pace import Pace
@@ -452,3 +453,71 @@ def test_slim_keeps_the_data_of_a_direct_pumpfun_instruction_only():
     assert small['transaction']['message']['instructions'] == [{'programId': PUMPFUN, 'data': 'abc'},
                                                                {'programId': 'other'}]
     assert small['meta']['innerInstructions'][0]['instructions'] == [{'programId': PUMPFUN}]
+
+
+# ------------------------------------------------------------------------------------- time limits
+def test_calls_inside_a_time_limit_stop_trying_at_the_limit():
+    """Found in a review: one transaction can be tried 6 times, each try waiting for its turn and then up to 20 seconds
+    for an answer, so a part of the report with a time limit could run minutes past it."""
+    clock, rpc = Clock(), Rpc({SIGS[0]: full(wallet_buy())})
+    rpc.errors = [RpcError('getTransaction: HTTP 503', transient=True)] * 6
+    solana = Chain([('a', 3.0)], Cache(), rpcs=[rpc], sleep=clock.sleep, clock=lambda: clock.now)
+    with solana.within(5), pytest.raises(OutOfTime):
+        solana.transaction(SIGS[0])
+    assert clock.now == 3 and len(rpc.calls) == 3  # tries at 0, 1 and 3 seconds: the next would start at 7
+
+
+def test_a_rest_that_ends_after_the_limit_is_not_waited_for():
+    clock, rpc = Clock(), Rpc({SIGS[0]: full(wallet_buy())})
+    rpc.errors = [RpcError('getTransaction: HTTP 429', transient=True)]
+    solana = Chain([('a', 3.0)], Cache(), rpcs=[rpc], sleep=clock.sleep, clock=lambda: clock.now)
+    with solana.within(5), pytest.raises(OutOfTime):
+        solana.transaction(SIGS[0])
+    assert clock.now == 0  # Solana asked for 10 seconds of rest, which would end after the limit
+
+
+class Session:
+    """Stands in for the HTTP session of a real SolanaRpc, and keeps the timeout of each request."""
+
+    def __init__(self, result):
+        self.headers, self.timeouts, self.result = {}, [], result
+
+    def post(self, url, json, timeout):
+        self.timeouts.append(timeout)
+        answer = {'jsonrpc': '2.0', 'id': json['id'], 'result': self.result}
+        return SimpleNamespace(status_code=200, json=lambda: answer)
+
+
+def test_each_try_inside_a_time_limit_waits_only_for_the_time_left():
+    clock, session = Clock(), Session(MAINNET)
+    rpc = SolanaRpc(['https://solana.example'], timeout=20, session=session)
+    solana = Chain([('a', 3.0)], Cache(), rpcs=[rpc], sleep=clock.sleep, clock=lambda: clock.now)
+    solana.check_network()
+    assert session.timeouts == [20]                     # no limit: the usual timeout
+    solana._checked = False
+    clock.now = 100.0
+    with solana.within(3):
+        solana.check_network()
+    assert session.timeouts[-1] == pytest.approx(3)     # only the time left
+
+
+def test_a_time_limit_is_only_for_the_thread_that_set_it():
+    """The website makes two reports at once with one Chain, so one report's limit must not cut the other's calls."""
+    solana = chain(Rpc({SIGS[0]: full(wallet_buy()), SIGS[1]: full(wallet_buy(), SIGS[1])}))
+    other = []
+    with solana.within(0):
+        worker = threading.Thread(target=lambda: other.append(solana.transaction(SIGS[0])))
+        worker.start()
+        worker.join()
+        with pytest.raises(OutOfTime):
+            solana.transaction(SIGS[1])
+        assert solana.transaction(SIGS[0]) is not None  # already kept, so no call is needed
+    assert other[0] is not None and solana.transaction(SIGS[1]) is not None
+
+
+def test_the_nearer_of_two_time_limits_counts_and_each_ends_with_its_block():
+    solana = chain(Rpc({SIGS[0]: full(wallet_buy())}))
+    for first, second in ((60, 0), (0, 60)):
+        with solana.within(first), solana.within(second), pytest.raises(OutOfTime):
+            solana.transaction(SIGS[0])
+    assert solana.transaction(SIGS[0]) is not None

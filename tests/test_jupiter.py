@@ -3,12 +3,14 @@
 The fixtures are real routed swaps from Solana mainnet (December 2026), kept as the cache keeps them (chain.slim)."""
 import copy
 import json
+from contextlib import contextmanager
 from decimal import Decimal as D
 from pathlib import Path
 
 import pytest
 
 from swapcost import report
+from swapcost.chain import OutOfTime
 from swapcost.exact import base58
 from swapcost.jupiter import EXACT_OUT, PROGRAM, ROUTES, Route, read_route
 from swapcost.replay import SETTINGS, NoReplay, RouteReplay, replay_swap
@@ -245,3 +247,35 @@ def test_a_fee_set_in_an_older_instruction_is_not_replayed():
     data[-1] = 50                                                    # platform_fee_bps, the last byte in v1
     step['data'] = encode(bytes(data))
     assert read_route(tx, wallet) == 'jupiter_fee_unchecked'
+
+
+class Timed(Chain):
+    """A chain with a time limit that runs out on its second transaction."""
+
+    def __init__(self, txs):
+        super().__init__(txs)
+        self.limits = []
+
+    @contextmanager
+    def within(self, seconds):
+        self.limits.append(seconds)
+        yield
+
+    def transaction(self, signature):
+        if self.asked:
+            self.asked.append(signature)
+            raise OutOfTime('The time limit ran out.')
+        return super().transaction(signature)
+
+
+def test_reading_routes_stops_when_solana_runs_out_of_time():
+    results = [report.Skipped(f'tx{n}', n, 'unsupported') for n in range(5)]
+    chain = Timed({})
+    assert report._unmeasured_routes(chain, 'w', results, lambda *_: None, lambda: 0) == {}
+    assert chain.asked == ['tx4', 'tx3'] and chain.limits == [report.ROUTE_SECONDS]
+
+
+def test_market_movement_is_read_within_its_time_limit():
+    chain = Timed({})
+    assert report._movements(chain, 'w', [], {}, lambda *_: None, lambda: 0) == {}
+    assert chain.limits == [report.MOVE_SECONDS]

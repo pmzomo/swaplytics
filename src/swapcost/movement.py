@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from typing import Any
 
-from .chain import Chain, ChainError
+from .chain import Chain, ChainError, OutOfTime
 from .cost import NoPrice
 from .exact import PRECISION, Fill, Trade, price_ratio, trades_in
 
@@ -85,6 +85,8 @@ def measure(chain: Chain, *, signature: str, slot: int, time: int | None, pool: 
         return _Look(chain, signature, slot, pool, fill).movement(time, wallet)
     except _Stop as stop:
         return NoMovement(stop.reason)
+    except OutOfTime:
+        return NoMovement('not_checked')  # the time limit for this part of the report ran out
     except (ChainError, NoPrice):
         return NoMovement('unread')
 

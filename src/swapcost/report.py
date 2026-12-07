@@ -4,6 +4,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal, localcontext
@@ -13,7 +14,7 @@ from solders.pubkey import Pubkey
 
 from . import advice as next_steps
 from . import execution
-from .chain import Chain, ChainError
+from .chain import Chain, ChainError, OutOfTime
 from .cost import NoPrice, Parts, split
 from .exact import NAMES, Fill, read_fill
 from .gecko import Gecko, GeckoError, Leg, Pool, Token, dex_name, price_near
@@ -310,14 +311,21 @@ def _movements(chain: Chain, wallet: str, measured: list[Measured], dollars: dic
     found: dict[str, Movement | NoMovement] = {}
     progress('movement', 0, len(chosen))
     deadline = clock() + MOVE_SECONDS
-    for count, m in enumerate(chosen, 1):
-        if clock() > deadline:
-            break
-        found[m.swap.signature] = measure_movement(chain, signature=m.swap.signature, slot=m.swap.slot,
-                                                   time=m.swap.time, pool=m.legs[0].pool, fill=m.fills[0],
-                                                   wallet=wallet)
-        progress('movement', count, len(chosen))
+    with _within(chain, MOVE_SECONDS):  # Solana calls stop at the limit too, not just between swaps
+        for count, m in enumerate(chosen, 1):
+            if clock() > deadline:
+                break
+            found[m.swap.signature] = measure_movement(chain, signature=m.swap.signature, slot=m.swap.slot,
+                                                       time=m.swap.time, pool=m.legs[0].pool, fill=m.fills[0],
+                                                       wallet=wallet)
+            progress('movement', count, len(chosen))
     return found
+
+
+def _within(chain: Chain, seconds: float) -> AbstractContextManager[None]:
+    """The chain's own time limit, for chains that have one (the test fakes do not)."""
+    within = getattr(chain, 'within', None)
+    return within(seconds) if within else nullcontext()
 
 
 def _unmeasured_routes(chain: Chain, wallet: str, results: list[Measured | Skipped],
@@ -332,16 +340,19 @@ def _unmeasured_routes(chain: Chain, wallet: str, results: list[Measured | Skipp
         return found
     progress('routes', 0, len(chosen))
     deadline = clock() + ROUTE_SECONDS
-    for count, skipped in enumerate(chosen, 1):
-        if clock() > deadline:
-            break
-        try:
-            tx = chain.transaction(skipped.tx)
-        except ChainError:
-            tx = None
-        if tx is not None:
-            found[skipped.tx] = read_route(tx, wallet)
-        progress('routes', count, len(chosen))
+    with _within(chain, ROUTE_SECONDS):  # Solana calls stop at the limit too, not just between transactions
+        for count, skipped in enumerate(chosen, 1):
+            if clock() > deadline:
+                break
+            try:
+                tx = chain.transaction(skipped.tx)
+            except OutOfTime:
+                break
+            except ChainError:
+                tx = None
+            if tx is not None:
+                found[skipped.tx] = read_route(tx, wallet)
+            progress('routes', count, len(chosen))
     return found
 
 

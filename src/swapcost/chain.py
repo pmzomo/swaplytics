@@ -1,7 +1,9 @@
 """Read finalized transactions and token settings from Solana mainnet."""
 import re
+import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from itertools import pairwise
 from typing import Any
 
@@ -30,6 +32,10 @@ KEEP = re.compile(r'Program \w+ (?:invoke \[\d+\]|success$|failed)|Program data:
 
 class ChainError(Exception):
     """The message is safe to show to people."""
+
+
+class OutOfTime(ChainError):
+    """A part of the report with a time limit ran out of time before Solana answered."""
 
 
 def _step(item: dict[str, Any], main: bool = False) -> dict[str, Any]:
@@ -85,19 +91,48 @@ class Chain:
         if not rpcs or len(rpcs) != len(speeds):
             raise ValueError('give at least one server, each with a speed')
         self.servers = [(rpc, Pace(speed, sleep, clock)) for rpc, speed in zip(rpcs, speeds, strict=True)]
-        self.cache, self.sleep = cache, sleep
+        self.cache, self.sleep, self.clock = cache, sleep, clock
         self._checked = False
+        self._limit = threading.local()  # each report's own time limit, for the thread that runs it
+
+    @contextmanager
+    def within(self, seconds: float) -> Iterator[None]:
+        """Calls that this thread makes inside the block end by `seconds` from now. A call can retry several times, and
+        each try can wait for its turn and then up to 20 seconds for an answer, so without this one slow transaction
+        could take minutes. Inside the block, no try starts after the limit, no try waits for a turn that only comes
+        after it, and each try's own timeout is cut to the time left. Then OutOfTime is raised."""
+        before = getattr(self._limit, 'deadline', None)
+        deadline = self.clock() + max(seconds, 0)
+        self._limit.deadline = deadline if before is None else min(before, deadline)
+        try:
+            yield
+        finally:
+            self._limit.deadline = before
+
+    def _in_time(self, rpc: Any, deadline: float | None) -> Any:
+        """The server, with its timeout cut to the time left before `deadline`."""
+        if deadline is None:
+            return rpc
+        left = deadline - self.clock()
+        if left <= 0:
+            raise OutOfTime('The time limit ran out.')
+        if isinstance(rpc, SolanaRpc) and left < rpc.timeout:
+            return SolanaRpc(rpc.urls, timeout=left, session=rpc.session)
+        return rpc
 
     def _call(self, use: Callable[[Any], Any], avoid: Iterable[Any] = ()) -> tuple[Any, Any]:
         """Send the request to the server that is free first. Returns (the server, its answer)."""
         avoid, refused = list(avoid), []
+        deadline = getattr(self._limit, 'deadline', None)
         for attempt in range(TRIES):
             choices = [s for s in self.servers if s[0] not in refused]
             rpc, pace = min((s for s in choices if s[0] not in avoid), default=None,
                             key=lambda s: s[1].next_free()) or min(choices, key=lambda s: s[1].next_free())
+            if deadline is not None and max(self.clock(), pace.next_free()) >= deadline:
+                raise OutOfTime('The time limit ran out.')
             pace.wait()
             try:
-                return rpc, use(rpc)
+                return rpc, use(self._in_time(rpc, deadline))
             except RpcError as exc:
                 busy = exc.transient or exc.code in {-32004, -32005, -32014, -32016, -32019, -32603} \
                     or 'try again' in str(exc).lower()

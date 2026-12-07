@@ -264,9 +264,18 @@ A 30 day report for a busy wallet reads up to 200 transactions from Solana, and 
 - **Every other free server we tried** (on 2 December 2026) needed an API key, refused, or did not answer.
 
 So the report asks PublicNode first, then Solana's own server, at most once a second, and leaves a server alone for the
-10 seconds it asks for after a refusal. Transactions through a service we cannot read are never read from Solana,
-because they can never be measured. Every server must report Solana mainnet's genesis hash before we use it. A server
-with an API key can be added in `SOLANA_RPC_URLS`, and makes reports much faster.
+10 seconds it asks for after a refusal. Transactions through a service we cannot read are not read while the costs are
+measured, because they can never be measured. Afterwards, the newest 40 of them are read for at most 45 seconds, only
+to replay a Jupiter route's limit (section 18). Every server must report Solana mainnet's genesis hash before we use
+it. A server with an API key can be added in `SOLANA_RPC_URLS`, and makes reports much faster.
+
+Market movement (up to a minute) and those Jupiter routes (up to 45 seconds) have time limits, and the limits hold
+inside each call to Solana too. One transaction can be tried 6 times, each try waiting for its turn and then up to 20
+seconds for an answer, so a limit checked only between transactions could be overrun by minutes. Inside a limit, no try
+starts after it, no try waits for a turn that only comes after it, and each try's own timeout is cut to the time left.
+A swap whose market movement ran out of time says it was not checked. A limit belongs to the report that set it, so two
+reports made at once never cut each other's calls. On one wallet's real day, read with nothing kept from before, market
+movement took 60.0 seconds and the Jupiter routes 43.1.
 
 Copies of public data are kept, so later reports are faster: transactions and CoinGecko's candles for 30 days, whether
 a token can charge a transfer fee for up to a year (a day if it can), token names for a day, dollar prices for 10
