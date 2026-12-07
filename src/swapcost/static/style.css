@@ -164,6 +164,16 @@ summary { cursor: pointer; color: var(--ink-2); font-size: 14px; font-weight: 60
 .working h4 { margin: 4px 0 6px; font-size: 14px; }
 .advice { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .advice p { margin: 2px 0; }
+/* the limit replay: what each setting would have done */
+.working h5 { margin: 14px 0 6px; font-size: 13px; }
+.replay { list-style: none; margin: 8px 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.replay li { padding: 8px 10px; border-radius: 8px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 13px; line-height: 1.35; }
+.replay strong { display: block; font-size: 15px; }
+.replay .bad { background: var(--bad-bg); color: var(--bad-ink); box-shadow: none; }
+.replay .warn { background: var(--warn-bg); color: var(--warn-ink); box-shadow: none; }
+.replay-summary { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.replay-summary h3 { margin: 0 0 4px; font-size: 16px; }
+.replay-table { margin: 8px 0; max-width: 520px; }
 .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; }
 .reasons { list-style: none; margin: 0; padding: 0; }
 .reasons > li { padding: 12px 0; border-top: 1px solid var(--line); }
@@ -199,6 +209,7 @@ td.num, th.num { text-align: right; }
   .lines .share { grid-column: 2; text-align: left; }
   table { font-size: 14px; }
   th, td { padding: 8px 5px; }
+  .replay { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
 @media (forced-colors: active) {

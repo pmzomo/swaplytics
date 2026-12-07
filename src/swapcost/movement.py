@@ -51,6 +51,10 @@ class Movement:
     pushed: Decimal | None     # how much the same-block trades pushed the price against the trader. None: not read
     pushers: tuple[str, ...]   # who made the trades that pushed it, when their records say
     reference: str             # the transaction that set the earlier price
+    # The pool's numbers at the two moments that the limit replay uses (replay.py): WINDOW earlier, and just before the
+    # swap's block, before any trades in that block. The second is None when the trades in the block could not be read.
+    state: tuple[int, ...] = ()
+    block_state: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -151,9 +155,10 @@ class _Look:
                 against = [trade for trade in in_block if _worse(fill, trade.after, trade.before) > 0]
                 pushers = tuple(dict.fromkeys(t.trader for t in against if t.trader and t.trader != wallet))
         seconds = time - reference_row['time'] if time is not None and reference_row.get('time') is not None else None
+        block_state = None if pushed is None else in_block[0].before if in_block else fill.state_before
         return Movement(_worse(fill, fill.state_before, reference.after), seconds,
                         sum(1 for row in self.done if row['slot'] > start), len(same), pushed, pushers,
-                        reference_row['signature'])
+                        reference_row['signature'], reference.after, block_state)
 
 
 __all__ = ['PAGE', 'PAGES', 'READS', 'REASONS', 'WINDOW', 'Movement', 'NoMovement', 'measure']

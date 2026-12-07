@@ -390,6 +390,14 @@ def test_a_report_shows_the_price_before_each_swap_and_what_to_do_next():
     assert (summary['movement']['checked'], summary['movement']['big'], summary['movement']['pushed']) == (1, 1, 1)
     assert {group['kind'] for group in summary['advice']} >= {'block', 'moving'}
     assert D(row['limit']['room']) > 99  # the test record's own minimum is 1 token, so almost no limit
+    # Nobody traded between C and A, so both replayed moments are the pool before A's push: about 4% better
+    replayed = row['replay']
+    assert replayed['used'] is None and [m['name'] for m in replayed['moments']] == ['block', 'earlier']
+    assert replayed['moments'][0]['needed'] == replayed['moments'][1]['needed']
+    assert D('3.9') < D(replayed['moments'][0]['needed']) < D('4.1') and replayed['seconds'] == 12
+    assert [r['result'] for r in replayed['results']] == ['refused'] * 4
+    assert summary['replay'] == {'replayed': 1, 'identified': 0, 'not': {}, 'settings': [
+        {'limit': limit, 'through': 0, 'refused': 1, 'depends': 0} for limit in ('0.5', '1', '2', '3')]}
 
 
 def test_a_swap_that_was_not_checked_says_why():
@@ -398,3 +406,4 @@ def test_a_swap_that_was_not_checked_says_why():
                                               'message': 'The pool is too new to look back 10 seconds.'}
     assert result['summary']['movement'] == {'checked': 0, 'big': 0, 'pushed': 0, 'against': None, 'favour': None,
                                              'pushed_usd': None}
+    assert result['swaps'][0]['replay']['reason'] == 'before' and result['summary']['replay']['not'] == {'before': 1}

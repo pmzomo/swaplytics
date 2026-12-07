@@ -86,6 +86,15 @@ def test_the_price_ten_seconds_earlier_and_the_trades_in_between():
     assert (found.others, found.same_block) == (2, 1)                       # A and B; the failed one changed nothing
     assert found.pushed == worse((TOKENS, EFFECTIVE), (TOKENS + 1000, EFFECTIVE - 500)) and found.pushers == (X,)
     assert 'D' not in pool.read and 'failed' not in pool.read
+    # the two moments that the limit replay uses: 10 seconds earlier (after C), and just before the block (before A)
+    assert found.state == (TOKENS + 3000, EFFECTIVE - 1500) and found.block_state == (TOKENS + 1000, EFFECTIVE - 500)
+
+
+def test_without_trades_in_the_block_the_block_moment_is_the_pool_the_swap_found():
+    pool = Pool().add('C', SLOT - 30, trade(5, 5, tokens_after=TOKENS, effective_after=EFFECTIVE))
+    pool.add('B', SLOT)                                               # in the block, but not a trade in this pool
+    found = look(pool)
+    assert found.block_state == FILL.state_before and found.state == FILL.state_before
 
 
 def test_the_traders_own_trades_are_not_someone_else_pushing():
@@ -149,6 +158,7 @@ def test_too_many_in_the_same_block_still_gives_the_movement(monkeypatch):
     pool.add('C', SLOT - 30, trade(5, 5, tokens_after=TOKENS + 1000, effective_after=EFFECTIVE - 500))
     found = look(pool)
     assert isinstance(found, Movement) and found.pushed is None and found.same_block == 7
+    assert found.block_state is None and found.state  # the replay can only use the earlier moment
 
 
 def test_a_history_that_does_not_reach_back_far_enough_is_too_busy(monkeypatch):

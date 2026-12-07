@@ -518,3 +518,67 @@ wallet's results:
 
 The summary shows the three worth most: money already lost first, then risks and suggestions. Every number in a swap's
 working is labelled Exact, CoinGecko or Assumption.
+
+## 16. What a tighter limit would have done
+
+`replay.py` replays a swap with tighter price limits: had the limit been 0.5%, 1%, 2% or 3% from the price the
+trader's app showed, would the swap have gone through?
+
+**How a limit works.** The app shows what a swap should give, from the pool's price at that moment, with the swap's own
+price impact already in it. The limit lets the swap run only if, when it runs, it gives at most that share less, or
+costs at most that share more. So only other people's trades in between can make a swap fail.
+
+**What the replay needs.**
+
+1. What the trader fixed, from the instruction their wallet called: the tokens wanted (a buy with a most to pay), or
+   the amount spent or sold (with a least to receive). In the pool's own units, before fees. So only swaps that called
+   PumpSwap or pump.fun directly are replayed. A router checks one limit for its whole route, and may have priced other
+   pools too. Orca's price moves in steps, and its record does not show the steps.
+2. The pool when the app worked out the price. The pool's records give it exactly for any moment, from the same look
+   back as market movement: just before the swap's block (before any trades in that block), and about 10 seconds
+   earlier.
+
+For each moment, the trade is worked out on that pool. PumpSwap and pump.fun's curve both keep tokens x quote the
+same, so with T tokens and Q of the quote token in the pool, a buy of t tokens costs Q x t / (T - t), spending a buys
+T x a / (Q + a) tokens, and selling a tokens gives Q x a / (T + a). "Needed" is how much worse the real trade was than
+that: the smallest limit that lets it through. Fees are at the same rates at both moments, so they cancel out.
+
+**Which moment the app used.** The trader's own limit (exact, from the record or the instruction) works out to a
+setting at each moment: (1 + needed) x (1 + room) - 1 for a most to pay, or 1 - (1 - needed) x (1 - room) for a
+least to receive. Apps use settings like 1% or 5%. When the setting is exactly 0.1%, 0.2%, 0.3% or a multiple of 0.5% up
+to 50% (to within 0.0001%) at one moment and not the other, that moment is the price the app used, and the replay uses
+it alone. Settings above 50% are left out, because a limit of 100% (no limit at all) says nothing about the moment.
+When neither or both match with different prices, both moments are shown, and a setting where they disagree "depends
+on how old your app's price was".
+
+We wrote this rule after looking at real swaps, not before. First, a probe compared the two moments on 125 direct
+PumpSwap swaps: the moment just before the block gave an exactly round setting far more often than the moment 10
+seconds earlier (39 against 16 within 0.001%). Most apps work from a fresh price, but not all, so neither moment on its
+own would be right. The rule was then run on the first 150 direct PumpSwap swaps with a limit in the final test's
+sample (cached reads):
+
+| Result | Swaps |
+|---|---:|
+| Could not look back far enough | 19 |
+| Replayed | 131 |
+| The limit showed the moment: just before the block | 24 (22, plus 2 where nobody traded in between) |
+| The limit showed the moment: 10 seconds earlier | 1 |
+| Neither moment, so both are shown | 106 |
+
+| Limit | Went through | Refused | Depends |
+|---:|---:|---:|---:|
+| 0.5% | 87 | 17 | 27 |
+| 1% | 94 | 14 | 23 |
+| 2% | 105 | 10 | 16 |
+| 3% | 109 | 10 | 12 |
+
+One example from the sample shows why the moment matters: a limit of exactly 5.0000% from the price just before the
+block, and trades in that same block that made the swap 3.41% worse before it ran. Every setting from 0.5% to 3% would
+have refused it.
+
+A refused swap is a missed trade, never money saved: the trader keeps what they paid with, Solana usually still charges
+the network fee, and nobody can know what the price did next. And the replay uses the trades that really happened.
+With a different limit, other traders might have acted differently, so it never claims what they would have done.
+
+The needed limit is shown rounded up to 0.01%, so it always agrees with the results: a swap that needed 1.0001% shows
+1.01%, and a 1% limit refused it.

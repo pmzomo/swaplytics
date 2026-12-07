@@ -4,7 +4,7 @@ Try it: **https://swaply.sayaricyber.co.ke**
 
 See what your Solana swaps really cost. Paste a wallet address, choose 24 hours, 7 days or 30 days, and Swaplytics
 shows each swap's trading fees, price impact (the slippage your own swap caused) and app fees, how much the price moved
-in the seconds before it, and what to do next time. Each number is worked out from the records that the trading
+in the seconds before it, what a tighter price limit would have done to that very swap, and what to do next time. Each number is worked out from the records that the trading
 programs wrote at the moment of the swap, so it does not depend on a market price that may be seconds old.
 
 You never connect a wallet or sign anything. Swaplytics only reads public data.
@@ -19,6 +19,11 @@ You never connect a wallet or sign anything. Swaplytics only reads public data.
   price against the swap are named, with who made them.
 - **The price limit (slippage setting)**, when the wallet called the pool directly: how much worse the swap could have
   gone and still gone through.
+- **A replay of tighter limits** on the swap itself: had the limit been 0.5%, 1%, 2% or 3%, would it have gone through,
+  or been refused (a missed trade, never "money saved")? It replays the trade on the pool's own records at the moment
+  the trader's app most likely showed the price. When the trader's own limit is exactly a round setting from one
+  moment's price, that is the moment the app used. Otherwise two moments are shown, and a setting where they disagree
+  "depends". Swaps through routers and Orca pools are marked as not replayed, with the reason.
 - **What to do next:** the three suggestions worth most, such as trading less at once in a small pool (with the amount
   that would have moved it by 1%), using a deeper pool that CoinGecko lists for the same tokens, or setting a tighter
   price limit. Each comes from one rule, written down in advance.
@@ -124,6 +129,11 @@ Market movement was then checked on 80 swaps from that sample: 59 were measured,
 17 of the 59 the price moved 2% or more against the trader in the seconds before the swap, and in 7, trades in the same
 block pushed it against them. Details are in [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md#15-market-movement-price-limits-and-what-to-do-next).
 
+The limit replay was checked on 150 swaps from the same sample that called PumpSwap directly: 131 could be replayed. For
+25 of them, the trader's own limit was exactly a round setting from one moment's price (24 from just before the block),
+which shows the price their app used. With a 1% limit, 94 would have gone through, 14 would have been refused, and 23
+depend on how old the app's price was. See [section 16](docs/HOW_IT_WORKS.md#16-what-a-tighter-limit-would-have-done).
+
 ## Limits
 
 - Only PumpSwap, Orca and pump.fun's launch curve can be measured for now, and pump.fun curves priced in a token other
@@ -131,6 +141,8 @@ block pushed it against them. Details are in [docs/HOW_IT_WORKS.md](docs/HOW_IT_
 - The cost starts from the pool's price just before the swap. Market movement shows what happened before that, but it
   assumes the trader saw the price about 10 seconds earlier, and is checked for the 10 largest swaps, for up to a
   minute. It never says why someone traded just before a swap.
+- The limit replay needs the trader's own instruction, so it covers swaps that called PumpSwap or pump.fun directly.
+  Routers check one limit for a whole route, and Orca prices move in steps that its records do not show.
 - Failed transactions are not included, because CoinGecko only lists swaps that went through.
 - A report covers up to 200 swap transactions, and swaps from the last 10 minutes are not included yet.
 - Swaps older than a day are slow to read on free servers: PublicNode only keeps about a day of transactions, and

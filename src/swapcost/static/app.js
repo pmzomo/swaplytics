@@ -92,10 +92,14 @@ const ADVICE = {
   },
   limit: {
     title: 'Set a tighter price limit (slippage)',
-    one: (a) => (big(a.share) ? 'Your swap had almost no price limit: it would have gone through at nearly any price. '
-      : `Your swap would still have gone through at a price ${percent(a.share)} worse. `)
-      + 'Bots look for swaps like this. Most swaps work with a limit of 1% to 3%, though a swap may fail when the price '
-      + 'jumps.',
+    one: (a, row) => (big(a.share) ? 'Your swap had almost no price limit: it would have gone through at nearly any '
+      + 'price. ' : `Your swap would still have gone through at a price ${percent(a.share)} worse. `)
+      + 'Bots look for swaps like this. '
+      + (enough(row) ? `Replaying this swap, a ${enough(row)}% limit would still have let it through.`
+        : row?.replay?.results?.every((x) => x.result === 'refused') ? 'Replaying this swap, even a 3% limit would '
+          + 'have refused it, because the price moved that much before it ran. The wide limit got it through, but it '
+          + 'also let others push the price against you.'
+          : 'Most swaps work with a limit of 1% to 3%, though a swap may fail when the price jumps.'),
     all: (g) => `${plural(g.count, 'swap', 'swaps')} had a price limit of 10% or more`
       + `${big(g.share) ? ', and some had almost none' : `, up to ${percent(g.share)}`}. Bots look for wide limits. `
       + 'Most swaps work with 1% to 3%.',
@@ -303,6 +307,7 @@ function moves(movement) {
 
 function renderNext(groups) {
   $('#next-card').hidden = !report.summary.measured;
+  renderReplay(report.summary);
   const items = groups.map((g) => {
     const words = ADVICE[g.kind];
     return el('li', {}, el('strong', {}, words.title), el('p', {}, words.all(g)),
@@ -429,16 +434,106 @@ function before(row) {
 }
 
 function protection(row) {
+  const lines = [el('h4', {}, 'Your price limit (slippage)')];
   if (!row.limit) {
-    return el('section', {}, el('h4', {}, 'Your price limit (slippage)'),
-      el('p', { class: 'muted' }, 'Not shown: your app checked the limit itself, through another program, or the pool '
-        + 'does not record it.'));
-  }
-  const room = row.limit.room;
-  return el('section', {}, el('h4', {}, 'Your price limit (slippage)'),
-    el('p', {}, big(room) ? 'Your swap had almost no price limit: it would have gone through at nearly any price.'
-      : `Your swap would have gone through even at a price ${percent(room)} worse than it got.`),
+    lines.push(el('p', { class: 'muted' }, 'Not shown: your app checked the limit itself, through another program, or '
+      + 'the pool does not record it.'));
+  } else {
+    const room = row.limit.room;
+    lines.push(el('p', {}, big(room) ? 'Your swap had almost no price limit: it would have gone through at nearly any '
+      + 'price.' : `Your swap would have gone through even at a price ${percent(room)} worse than it got.`),
     sourceLine(ADVICE.limit.source));
+  }
+  return el('section', {}, ...lines, ...replayed(row));
+}
+
+// ------------------------------------------------------------------------------------- the limit replay
+const RESULTS = {
+  through: ['Went through', 'good'],
+  refused: ['Refused: a missed trade', 'bad'],
+  depends: ['Depends on how old your app\'s price was', 'warn'],
+};
+const NOT_REPLAYED = { // short words for the summary
+  router: 'through a router or app', route: 'through more than one pool', orca: 'on Orca',
+  unknown: 'with an instruction we cannot read yet', not_checked: 'not checked (we replay the largest first)',
+  before: 'where we could not look back', too_big: 'too big for the pool then',
+};
+
+function momentWords(r, name) {
+  if (name === 'block') return 'just before your swap\'s block';
+  return r.seconds ? `${plural(r.seconds, 'second', 'seconds')} before your swap` : 'about 10 seconds before your swap';
+}
+
+// What happened between a moment and the swap, for this trade.
+function since(m) {
+  if (Number(m.needed) > 0) return `other trades made this trade ${percent(m.needed)} worse by the time it ran`;
+  if (m.better) return `the trade was ${percent(m.better)} better by the time it ran`;
+  return 'nothing changed for this trade before it ran';
+}
+
+function replayed(row) {
+  const r = row.replay;
+  if (!r) return [];
+  const parts = [el('h5', {}, 'What tighter limits would have done')];
+  if (r.reason) return [...parts, el('p', { class: 'muted' }, r.message)];
+  const used = r.moments.find((m) => m.name === r.used);
+  if (used) {
+    parts.push(el('p', {}, `Your limit is exactly ${percent(used.setting)} from the pool's price `
+      + `${momentWords(r, used.name)}, so that is the price your app showed you. Since then, ${since(used)}`
+      + (Number(used.needed) > 0 ? `: it needed a limit of at least ${percent(used.needed)}.` : '.')),
+    sourceLine(['exact', 'Your swap\'s own limit and the pool\'s own records. Apps use settings like 1% or 5%, so a '
+      + 'limit that is exactly one of them shows which price the app worked from.']));
+  } else {
+    parts.push(el('p', {}, 'We do not know exactly when your app checked the price, so we replay two moments. ',
+      ...r.moments.map((m, i) => `${i ? ' ' : ''}From ${momentWords(r, m.name)}, ${since(m)}.`)),
+    sourceLine(['guess', 'The pool\'s own records give its price at each moment exactly. Which moment your app used '
+      + 'is the assumption: most apps that we can tell used the price just before the block.']));
+  }
+  parts.push(el('ul', { class: 'replay', 'aria-label': 'Each price limit, and what it would have done' },
+    ...r.results.map((x) => el('li', { class: RESULTS[x.result][1] }, el('strong', {}, `${x.limit}%`),
+      el('span', {}, RESULTS[x.result][0])))));
+  parts.push(el('p', { class: 'small muted' }, 'A refused swap trades nothing: you keep what you paid with, and Solana '
+    + `usually still charges the network fee (${amount(row.extras.network_fee)} SOL here). It is not money saved: `
+    + 'nobody knows what the price did next. We replay the trades that really happened. With another limit, other '
+    + 'traders might have acted differently.'));
+  return parts;
+}
+
+// The smallest of the settings that would have let a swap through, whichever moment the app used.
+function enough(row) {
+  return row?.replay?.results?.find((x) => x.result === 'through')?.limit;
+}
+
+function renderReplay(summary) {
+  const r = summary.replay;
+  const box = $('#replay-summary');
+  box.hidden = !r || !summary.measured;
+  if (box.hidden) return;
+  const skipped = Object.entries(r.not || {}).map(([reason, count]) => `${count} ${NOT_REPLAYED[reason] || reason}`);
+  const missing = skipped.length ? `Not replayed: ${skipped.join(', ')}. Open a swap to see why.` : '';
+  if (!r.replayed) {
+    box.replaceChildren(el('h3', {}, 'Your price limits, replayed'),
+      el('p', { class: 'small muted' }, 'We could not replay any of these swaps. We replay swaps that called PumpSwap '
+        + `or pump.fun directly, after looking back at the pool. ${missing}`));
+    return;
+  }
+  const depends = r.settings.some((s) => s.depends);
+  box.replaceChildren(el('h3', {}, 'Your price limits, replayed'),
+    el('p', { class: 'small' }, `With a tighter limit, would your swaps have gone through? We replayed `
+      + `${plural(r.replayed, 'swap', 'swaps')} on the pool's own records.`),
+    el('div', { class: 'table-scroll' }, el('table', { class: 'replay-table' },
+      el('thead', {}, el('tr', {}, el('th', { scope: 'col' }, 'Limit'),
+        el('th', { scope: 'col', class: 'num' }, 'Went through'),
+        el('th', { scope: 'col', class: 'num' }, 'Refused (missed trades)'),
+        depends && el('th', { scope: 'col', class: 'num' }, 'Depends'))),
+      el('tbody', {}, ...r.settings.map((s) => el('tr', {}, el('th', { scope: 'row' }, `${s.limit}%`),
+        el('td', { class: 'num' }, String(s.through)), el('td', { class: 'num' }, String(s.refused)),
+        depends && el('td', { class: 'num' }, String(s.depends))))))),
+    sourceLine(r.identified === r.replayed ? ['exact', 'Each swap\'s own limit showed which price its app used.']
+      : ['guess', 'We do not always know when your app checked the price, so "depends" means it turns on how old '
+        + 'that price was.' + (r.identified ? ` For ${plural(r.identified, 'swap', 'swaps')}, the swap's own limit `
+        + 'showed which price the app used.' : '')]),
+    missing && el('p', { class: 'small muted' }, missing));
 }
 
 function next(row) {
@@ -473,13 +568,18 @@ function download() {
     'Value (USD)', 'Cost (USD)', 'Trading fees (USD)', 'Price impact (USD)', 'App and other fees (USD)',
     'Network fee (SOL)', 'Tip (SOL)', 'Deposits (SOL)', 'SOL sent to other accounts', 'CoinGecko gap %',
     'Price moving fast', 'Market movement %', 'Market movement seconds', 'Pushed in the same block %',
-    'Price limit %', 'Advice'];
+    'Price limit %', 'Advice', 'Replay: price the app used', 'Replay: limit needed % (just before the block)',
+    'Replay: limit needed % (earlier)', 'Replay 0.5%', 'Replay 1%', 'Replay 2%', 'Replay 3%', 'Replay note'];
+  const needed = (r, name) => r.replay?.moments?.find((m) => m.name === name)?.needed ?? '';
   const measured = report.swaps.map((r) => [r.time, r.tx, 'measured', '', r.paid.amount, r.paid.mint,
     r.received.amount, r.received.mint, r.pools.map((p) => `${p.service} ${p.address}`).join(' '), r.expected,
     r.share.total, r.share.fees, r.share.impact, r.share.other, r.usd?.value, r.usd?.total, r.usd?.fees, r.usd?.impact,
     r.usd?.other, r.extras.network_fee, r.extras.tip, r.extras.deposits, r.extras.sent_apart, r.check.gap,
     r.check.fast ? 'yes' : 'no', r.movement?.share ?? '', r.movement?.seconds ?? '', r.movement?.pushed ?? '',
-    r.limit?.room ?? '', r.advice.map((a) => a.kind).join(' ')]);
+    r.limit?.room ?? '', r.advice.map((a) => a.kind).join(' '),
+    r.replay?.results ? { block: 'just before the block', earlier: 'earlier' }[r.replay.used] ?? 'not known' : '',
+    needed(r, 'block'), needed(r, 'earlier'), ...[0, 1, 2, 3].map((i) => r.replay?.results?.[i]?.result ?? ''),
+    r.replay?.message ?? '']);
   const skipped = report.skipped.map((s) => [s.time, s.tx, 'not measured', s.message + (s.detail ? ` (${s.detail})` : '')]);
   const text = `﻿${[head, ...measured, ...skipped].map((r) => r.map(cell).join(',')).join('\r\n')}`;
   const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));

@@ -67,6 +67,29 @@
     limit of 98% or more, or exactly the amount traded. Of the 375 that called PumpSwap directly, 98 had a limit of 98%
     or more: almost no protection. Every limit in the sample was kept, which shows that we read them correctly.</p>
 
+  <h2 id="replay">What a tighter limit would have done</h2>
+  <p>Advice like "use a tighter limit" is easy to give. We replay your own swap instead: had your limit been 0.5%, 1%,
+    2% or 3%, would it have gone through?</p>
+  <p>Your app works out your limit from the price it shows you, and your own swap's price impact is already in that
+    price. So a limit only stops a swap when <em>other</em> people's trades have moved the price too far by the time it
+    runs. To replay it, we need two things:</p>
+  <ul>
+    <li><strong>What you fixed:</strong> the tokens you wanted, or the amount you spent or sold. It is in the instruction
+      your wallet called, so we replay swaps that called PumpSwap or pump.fun directly.</li>
+    <li><strong>The pool when your app checked the price.</strong> The pool's own records give it exactly for any moment,
+      but we do not know which moment your app used. So we replay two: just before your swap's block (the freshest price
+      any app could show) and about 10 seconds earlier.</li>
+  </ul>
+  <p>Your own limit often settles it. Apps use settings like 1% or 5%. When your limit is exactly such a setting from
+    one moment's price (to 0.0001%) and not from the other's, that moment is the price your app used, and the replay
+    uses it alone. When it is not, a setting where the two moments disagree shows as "depends on how old your app's
+    price was".</p>
+  <p>A refused swap is a <strong>missed trade</strong>, never money saved: you keep what you paid with, Solana usually
+    still charges the network fee, and nobody knows what the price did next. We replay the trades that really happened;
+    with a different limit, other traders might have acted differently. Swaps through a router, such as Jupiter, are not
+    replayed yet: the router checks one limit for its whole route and may have priced other pools too. Orca pools are
+    not replayed yet either, because their price moves in steps that the trade record does not show.</p>
+
   <h2 id="next">What to do next</h2>
   <p>Each suggestion comes from your own swaps, with one rule each. We set these limits before looking at any wallet's
     results:</p>
@@ -102,6 +125,8 @@
         you saw the price about 10 seconds before your swap</td></tr>
       <tr><td>Trades in the same block</td><td>The pool's trade records in that block</td><td>Exact</td></tr>
       <tr><td>Your price limit</td><td>Your swap's own limit, when the pool's program checked it</td><td>Exact</td></tr>
+      <tr><td>What a tighter limit would have done</td><td>Your swap's own instruction and the pool's trade records</td>
+        <td>Exact when your limit shows which price your app used. Otherwise an assumption: we show two moments</td></tr>
       <tr><td>Dollar values</td><td>CoinGecko's hourly price of SOL or a dollar stablecoin</td><td>Can be off by as much
         as SOL moved within that hour</td></tr>
       <tr><td>Which swaps you made</td><td>CoinGecko's list of the wallet's trades</td><td>Checked against
@@ -227,7 +252,8 @@
       we cannot see whether they were planned, so we never say that a swap was attacked. Market movement is checked for
       the 10 largest swaps in a report, and only for swaps through a single pool.</li>
     <li><strong>The price your app showed you.</strong> We do not know exactly when you saw it, so market movement assumes
-      about 10 seconds before your swap.</li>
+      about 10 seconds before your swap. The limit replay uses your own limit to find it when it can, and otherwise
+      shows two moments.</li>
     <li><strong>Whether another app or route was cheaper.</strong> We do not know what they would have offered at that
       moment.</li>
     <li><strong>Failed transactions.</strong> CoinGecko only lists swaps that went through, so the network fees of failed
@@ -249,6 +275,11 @@
     <li>Market movement, on 80 swaps from the final test's sample: 59 were measured, and in none did the latest earlier
       trade fail to leave the pool exactly as the swap found it. In 17 of the 59, the price moved 2% or more against the
       trader in the seconds before the swap. In 7, trades in the same block pushed it against them.</li>
+    <li>The limit replay, on 150 swaps from the same sample that called PumpSwap directly: 131 could be replayed, and the
+      other 19 could not look back far enough. For 24, the trader's own limit was exactly a round setting from the price
+      just before the block, and for 1 from the earlier price. With a 1% limit, 94 of the 131 would have gone through, 14
+      would have been refused, and 23 depend on how old the app's price was. We wrote the rule for finding the price an
+      app used after looking at these swaps, not before.</li>
     <li>For the final test, we wrote the rules down before collecting any data. The sample of 800 transactions comes from
       pools and wallets we did not use during development. It is split into two halves, and the second half stayed
       sealed until the code was final.</li>

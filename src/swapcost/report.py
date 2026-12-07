@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal, localcontext
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal, localcontext
 from typing import Any
 
 from solders.pubkey import Pubkey
@@ -19,6 +19,7 @@ from .gecko import Gecko, GeckoError, Leg, Pool, Token, dex_name, price_near
 from .movement import REASONS as MOVE_REASONS
 from .movement import Movement, NoMovement
 from .movement import measure as measure_movement
+from .replay import SETTINGS, NoReplay, Replay, replay, round_setting
 from .swaps import REASONS as SWAP_REASONS
 from .swaps import SOL, NotMeasured, Swap, read_swap
 
@@ -330,6 +331,8 @@ def _assemble(wallet: str, days: int, start: int, end: int, results: list[Measur
     all_advice: list[tuple[str, next_steps.Advice]] = []
     moved = {'checked': 0, 'against': Decimal(0), 'favour': Decimal(0), 'big': 0, 'pushed': 0, 'pushed_usd': Decimal(0),
              'priced': 0}
+    replays: dict[str, Any] = {'replayed': 0, 'identified': 0, 'not': Counter(),
+                               'settings': {setting: Counter() for setting in SETTINGS}}
     for result in sorted(results, key=lambda r: -(r.swap.time if isinstance(r, Measured) else r.time or 0)):
         if isinstance(result, Skipped):
             counts[result.reason] += 1
@@ -339,6 +342,7 @@ def _assemble(wallet: str, days: int, start: int, end: int, results: list[Measur
         row = _row(result, checks.get(result.swap.signature), dollars)
         movement = movements.get(result.swap.signature)
         _add_movement(row, result, movement, moved)
+        _add_replay(row, replay(result.fills[0] if len(result.fills) == 1 else None, movement), replays)
         found = _advise(row, result, movement, pools, listed)
         all_advice += [(result.swap.signature, item) for item in found]
         rows.append(row)
@@ -358,6 +362,10 @@ def _assemble(wallet: str, days: int, start: int, end: int, results: list[Measur
                            'against': _usd(moved['against']) if moved['priced'] else None,
                            'favour': _usd(moved['favour']) if moved['priced'] else None,
                            'pushed_usd': _usd(moved['pushed_usd']) if moved['priced'] else None}
+    summary['replay'] = {'replayed': replays['replayed'], 'identified': replays['identified'],
+                         'settings': [{'limit': plain(setting * 100), **{k: counts[k] for k in RESULTS}}
+                                      for setting, counts in replays['settings'].items()],
+                         'not': dict(replays['not'].most_common())}
     summary['advice'] = [{**group, 'usd': _usd(group['usd']) if group['priced'] else None,
                           'share': plain(group['share'] * 100, 4)}
                          for group in next_steps.summary(all_advice)]
@@ -449,6 +457,36 @@ def _add_movement(row: dict[str, Any], m: Measured, movement: Movement | NoMovem
         return
     reason = movement.reason if isinstance(movement, NoMovement) else 'route' if len(m.fills) != 1 else 'not_checked'
     row['movement'] = {'reason': reason, 'message': MOVE_REASONS[reason]}
+
+
+RESULTS = ('through', 'refused', 'depends')
+
+
+def needed_text(needed: Decimal) -> str:
+    """The smallest limit that lets a swap through, in percent, rounded up so that it always agrees with the
+    results: a swap that needed 1.0001% shows 1.01%, and a 1% limit refused it."""
+    if needed <= 0:
+        return '0'
+    return plain((needed * 100).quantize(Decimal('0.01'), ROUND_CEILING))
+
+
+def _add_replay(row: dict[str, Any], found: Replay | NoReplay, replays: dict[str, Any]) -> None:
+    if isinstance(found, NoReplay):
+        row['replay'] = {'reason': found.reason, 'message': found.message}
+        replays['not'][found.reason] += 1
+        return
+    moments = []
+    for moment in found.moments:
+        setting = round_setting(moment.setting)
+        moments.append({'name': moment.name, 'needed': needed_text(moment.needed),
+                        'better': plain(-moment.needed * 100, 4) if moment.needed < 0 else None,
+                        'setting': None if setting is None else plain(setting * 100)})
+    row['replay'] = {'used': found.used, 'seconds': found.seconds, 'moments': moments,
+                     'results': [{'limit': plain(s * 100), 'result': found.result(s)} for s in SETTINGS]}
+    replays['replayed'] += 1
+    replays['identified'] += found.used is not None
+    for setting in SETTINGS:
+        replays['settings'][setting][found.result(setting)] += 1
 
 
 def _advise(row: dict[str, Any], m: Measured, movement: Movement | NoMovement | None, pools: dict[str, Pool],

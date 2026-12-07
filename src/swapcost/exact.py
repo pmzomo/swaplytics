@@ -104,6 +104,11 @@ class Fill:
     # How much worse the swap could have gone and still gone through, as a share of what was paid (a buy with a most
     # to pay) or received. None unless the wallet called the pool's program itself, which then checked this limit.
     room: Decimal | None = None
+    # What the trader fixed, for replaying other limits (see replay.py), in the pool's smallest units and before fees:
+    # ('most', tokens wanted) for a buy with a most to pay, or ('least', the amount swapped) for an amount to spend or
+    # to sell, with a least to receive. None whenever `room` is None.
+    fixed: tuple[str, int] | None = None
+    direct: bool = False  # the wallet's own transaction called the pool's program
 
 
 @dataclass(frozen=True)
@@ -250,7 +255,8 @@ def _pump(r: _Pump, held: dict[str, int], paid: str, received: str, decimals: di
     base, effective, amount = r.base, r.effective, r.amount
     if held != {base_mint: base, quote_mint: r.vault} or base <= 0 or effective <= 0 or amount <= 0:
         raise NoPrice('The trade record does not match the pool\'s balances.')
-    room = None
+    room: Decimal | None = None
+    fixed: tuple[str, int] | None = None
     if r.buy:
         # Which field holds the total paid depends on the instruction, so find it from the pool fee.
         cost_quote = r.with_lp - r.lp_fee
@@ -268,9 +274,9 @@ def _pump(r: _Pump, held: dict[str, int], paid: str, received: str, decimals: di
         listed = (r.with_lp, amount)
         price, after = Decimal(base) / effective, Decimal(base - amount) / (effective + r.with_lp)
         if direct and r.name in PUMP_MAX_IN:
-            room = _share_left(r.limit, total, most=True)
+            room, fixed = _share_left(r.limit, total, most=True), ('most', amount)
         elif direct and r.name in PUMP_MIN_OUT:
-            room = _share_left(r.minimum, amount, most=False)
+            room, fixed = _share_left(r.minimum, amount, most=False), ('least', cost_quote)
     else:
         gross, out = r.first, r.last
         if r.with_lp != gross - r.lp_fee or not 0 < out <= r.with_lp:
@@ -284,12 +290,12 @@ def _pump(r: _Pump, held: dict[str, int], paid: str, received: str, decimals: di
         listed = (amount, out)
         price, after = Decimal(effective) / base, Decimal(effective - r.with_lp) / (base + amount)
         if direct:
-            room = _share_left(r.limit, out, most=False)
+            room, fixed = _share_left(r.limit, out, most=False), ('least', amount)
     if not 0 <= r.lp_bps <= 10_000 or not 0 <= r.protocol_bps <= 10_000:
         raise NoPrice('The trade record\'s fees cannot be used.')
     before_state, after_state = r.states()
     return _fill('PumpSwap', price, after, units, listed, paid, received, decimals, before_state, after_state,
-                 forward=r.buy, room=room)
+                 forward=r.buy, room=room, fixed=fixed, direct=direct)
 
 
 @lru_cache(maxsize=4096)
@@ -367,7 +373,7 @@ def _curve_limit(tx: dict[str, Any]) -> tuple[str, str, int, int] | None:
 
 
 def _curve(raw: bytes, after: dict[str, int], paid: str, received: str, decimals: dict[str, int],
-           limit: tuple[str, str, int, int] | None) -> Fill:
+           limit: tuple[str, str, int, int] | None, direct: bool = False) -> Fill:
     n = _curve_numbers(raw)
     mint = str(Pubkey.from_bytes(n['mint']))
     if n['quote'] not in (bytes(32), bytes(Pubkey.from_string(WSOL))):
@@ -398,20 +404,22 @@ def _curve(raw: bytes, after: dict[str, int], paid: str, received: str, decimals
             raise NoPrice('The trade record\'s amounts cannot be used.')
         units, listed = (tokens, tokens, sol, sol - fees), (tokens, sol)
         price, later_price = Decimal(sol_before) / tokens_before, Decimal(sol_after) / tokens_after
-    room = None
+    room: Decimal | None = None
+    fixed: tuple[str, int] | None = None
     if limit is not None and limit[0] == n['name']:  # the instruction must be the one this record came from
         _name, kind, first, second = limit
         if kind == 'max' and buy and first == tokens:
-            room = _share_left(second, sol + fees, most=True)
+            room, fixed = _share_left(second, sol + fees, most=True), ('most', tokens)
         elif kind == 'min' and buy and first == sol + fees:
-            room = _share_left(second, tokens, most=False)
+            room, fixed = _share_left(second, tokens, most=False), ('least', sol)
         elif kind == 'sell' and not buy and first == tokens:
-            room = _share_left(second, sol - fees, most=False)
+            room, fixed = _share_left(second, sol - fees, most=False), ('least', tokens)
     return _fill('pump.fun', price, later_price, units, listed, paid, received, decimals,
-                 (tokens_before, sol_before), (tokens_after, sol_after), forward=bool(buy), room=room)
+                 (tokens_before, sol_before), (tokens_after, sol_after), forward=bool(buy), room=room, fixed=fixed,
+                 direct=direct)
 
 
-def _orca(raw: bytes, paid: str, received: str, decimals: dict[str, int]) -> Fill:
+def _orca(raw: bytes, paid: str, received: str, decimals: dict[str, int], direct: bool = False) -> Fill:
     c = _Cursor(raw, 40)
     direction = c.number(1)
     if direction > 1 or (direction == 1) != (bytes(Pubkey.from_string(paid)) < bytes(Pubkey.from_string(received))):
@@ -432,13 +440,13 @@ def _orca(raw: bytes, paid: str, received: str, decimals: dict[str, int]) -> Fil
     if not after * traded - SLACK <= got <= before * traded + SLACK:
         raise NoPrice('The trade record does not agree with the amounts traded.')
     return _fill('Orca', before, after, (given, traded, got, got), (given, got), paid, received, decimals,
-                 (before_root,), (after_root,), forward=direction == 1)
+                 (before_root,), (after_root,), forward=direction == 1, direct=direct)
 
 
 def _fill(program: str, price: Decimal, after: Decimal, units: tuple[int, int, int, int],
           listed: tuple[int, int], paid: str, received: str, decimals: dict[str, int],
           state_before: tuple[int, ...], state_after: tuple[int, ...], *, forward: bool,
-          room: Decimal | None = None) -> Fill:
+          room: Decimal | None = None, fixed: tuple[str, int] | None = None, direct: bool = False) -> Fill:
     """Turn smallest units into whole tokens."""
     given, traded, gross, out = units
     scale = decimals[paid] - decimals[received]
@@ -446,7 +454,8 @@ def _fill(program: str, price: Decimal, after: Decimal, units: tuple[int, int, i
                 _whole(given, decimals[paid]), _whole(traded, decimals[paid]),
                 _whole(gross, decimals[received]), _whole(out, decimals[received]),
                 (_whole(listed[0], decimals[paid]), _whole(listed[1], decimals[received])),
-                Decimal(SLACK) / traded + Decimal(SLACK) / gross, state_before, state_after, forward, room)
+                Decimal(SLACK) / traded + Decimal(SLACK) / gross, state_before, state_after, forward, room,
+                fixed if room is not None else None, direct)
 
 
 def trades_in(tx: dict[str, Any], pool: str) -> list[Trade]:
@@ -531,8 +540,8 @@ def read_fill(tx: dict[str, Any], pool: str, paid: str, received: str) -> Fill:
             return _pump(_pump_numbers(raw), held, paid, received, decimals, direct)
         if program == PUMPFUN:
             limit = _curve_limit(tx) if direct and 'transaction' in tx else None
-            return _curve(raw, after, paid, received, decimals, limit)
-        return _orca(raw, paid, received, decimals)
+            return _curve(raw, after, paid, received, decimals, limit, direct)
+        return _orca(raw, paid, received, decimals, direct)
 
 
 def exact_price(tx: dict[str, Any], pool: str, paid: str, received: str) -> Decimal:

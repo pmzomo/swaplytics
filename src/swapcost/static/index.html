@@ -20,7 +20,7 @@
   <section id="start">
     <div class="intro">
       <h1>What did your swaps really cost?</h1>
-      <p class="lead">Your wallet shows the network fee. It does not show the trading fees, how much your swap moved the price, or how much the price moved before it. Paste a Solana wallet address to see each one, worked out from the swap's own record, and what to do next time.</p>
+      <p class="lead">Your wallet shows the network fee. It does not show the trading fees, how much your swap moved the price, or how much the price moved before it. Paste a Solana wallet address to see each one, worked out from the swap's own record, what a tighter price limit would have done, and what to do next time.</p>
     </div>
     <div id="alert" class="alert" role="alert" hidden></div>
     <noscript><div class="alert">This page needs JavaScript to run.</div></noscript>
@@ -73,6 +73,7 @@
     <div class="card" id="next-card">
       <h2>What to do next</h2>
       <ol class="next" id="next"></ol>
+      <div class="replay-summary" id="replay-summary" hidden></div>
       <p class="source">Each step comes from your own swaps. Open a swap's "How this was worked out" to see the numbers behind it. This is not financial advice.</p>
     </div>
     <div class="card">
