@@ -9,6 +9,9 @@ programs wrote at the moment of the swap, so it does not depend on a market pric
 
 You never connect a wallet or sign anything. Swaplytics only reads public data.
 
+A report can also be opened from a link, such as `https://swaply.sayaricyber.co.ke/#wallet=ADDRESS&days=7`: the page
+starts it straight away.
+
 ## What a report shows
 
 - **Trading fees:** every fee the pool's program took.
@@ -165,8 +168,11 @@ depend on how old the app's price was, and 6 are not known (only one moment coul
 ## Privacy and security
 
 - The API key stays on the server. The pages never see it.
-- Nothing about visitors is stored. A finished report stays in memory for 10 minutes, then it is deleted. Copies of
-  public data from Solana and CoinGecko are kept for between 2 minutes and a year, so later reports are faster.
+- The app stores nothing about visitors. A finished report stays in memory for 10 minutes, then it is deleted. Copies
+  of public data from Solana and CoinGecko are kept for between 2 minutes and a year, so later reports are faster.
+- Like any web server, ours logs each request (the IP address, the time and the page) and keeps those logs for 14 days. A wallet address is never part of a logged address: it is sent in the
+  body of the report request, which is not logged, and a report link keeps it after the "#", which browsers do not send
+  when they open a page.
 - Each visitor can start a few reports a minute, and only a few run at once. A report stops when its page is closed.
 - Pages only run their own scripts, and everything from CoinGecko or Solana is shown as text, never as HTML.
 

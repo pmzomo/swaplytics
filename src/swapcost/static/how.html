@@ -327,7 +327,9 @@
   <h2 id="privacy">Privacy</h2>
   <p>You never connect a wallet or sign anything: we only read public data. A finished report stays in memory for 10
     minutes so this page can show it, and is then deleted. To make reports faster, we keep copies of public data from
-    Solana and CoinGecko for between 2 minutes and a year. We do not keep a list of who checked which address.</p>
+    Solana and CoinGecko for between 2 minutes and a year. We do not keep a list of who checked which address. Our web server logs each request (the IP address, the time and the
+    page) and keeps those logs for 14 days, but a wallet address is never part of a logged address: it is sent in the
+    body of the report request, which is not logged.</p>
 
   <p><a class="button" href="/">Check a wallet</a></p>
 </main>

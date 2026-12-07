@@ -11,6 +11,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+PRUNE_EVERY = 3600  # seconds: how often a save also clears out what has expired, so a server that runs for weeks
+#                    keeps only live entries
+
 
 class Cache:
     def __init__(self, path: str = ':memory:', clock: Callable[[], float] = time.time):
@@ -18,6 +21,7 @@ class Cache:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.clock = clock
         self._lock = threading.Lock()
+        self._pruned = clock()
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.execute('CREATE TABLE IF NOT EXISTS saved (key TEXT PRIMARY KEY, data BLOB NOT NULL, '
                          'until REAL NOT NULL)')
@@ -33,7 +37,11 @@ class Cache:
     def put(self, key: str, value: Any, seconds: float) -> None:
         data = zlib.compress(json.dumps(value, separators=(',', ':')).encode(), 6)
         with self._lock:
-            self._db.execute('INSERT OR REPLACE INTO saved VALUES (?, ?, ?)', (key, data, self.clock() + seconds))
+            now = self.clock()
+            self._db.execute('INSERT OR REPLACE INTO saved VALUES (?, ?, ?)', (key, data, now + seconds))
+            if now - self._pruned > PRUNE_EVERY:
+                self._db.execute('DELETE FROM saved WHERE until <= ?', (now,))
+                self._pruned = now
             self._db.commit()
 
     def prune(self) -> int:

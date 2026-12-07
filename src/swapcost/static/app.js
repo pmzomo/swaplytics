@@ -25,6 +25,13 @@ const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 let report = null;
 let polling = null;
 let following = 0;
+// How long one request may take. Starting a report and asking how it is going are quick on the site's side, so a
+// request that takes longer has hung: it is given up and, when asking how it is going, asked again.
+const QUICK_WAIT = 30_000;
+// A poll waits less: the site stops a report nobody has asked about for 30 seconds, so a hung poll is asked again well
+// before that.
+const POLL_WAIT = 10_000;
+const lost = (error) => error instanceof TypeError || error?.name === 'TimeoutError' || error?.name === 'AbortError';
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -166,7 +173,7 @@ async function start(event) {
   button.disabled = true;
   try {
     const response = await fetch('/api/reports', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ wallet, days }) });
+      body: JSON.stringify({ wallet, days }), signal: AbortSignal.timeout(QUICK_WAIT) });
     const answer = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(answer.error || 'Something went wrong. Please try again.');
     history.replaceState(null, '', `#${new URLSearchParams({ wallet, days })}`);
@@ -175,7 +182,8 @@ async function start(event) {
     $('#working-title').focus();
     follow(answer.id);
   } catch (error) {
-    alertText(error instanceof TypeError ? 'We could not reach the site. Please check your connection.' : error.message);
+    alertText(lost(error) ? 'We could not reach the site in time. Please check your connection and try again.'
+      : error.message);
   } finally {
     button.disabled = false;
   }
@@ -200,8 +208,10 @@ function follow(id) {
   const ask = async () => {
     if (mine !== following) return;
     try {
-      const response = await fetch(`/api/reports/${encodeURIComponent(id)}`);
-      const answer = await response.json();
+      const response = await fetch(`/api/reports/${encodeURIComponent(id)}`,
+        { signal: AbortSignal.timeout(POLL_WAIT) });
+      // An answer that is not ours, such as a proxy's error page while the site restarts, is asked again too.
+      const answer = await response.json().catch(() => { throw new TypeError('not an answer from the site'); });
       if (mine !== following) return;
       if (!response.ok) throw new Error(answer.error || 'This report has expired. Please start a new one.');
       failures = 0;
@@ -216,13 +226,13 @@ function follow(id) {
     } catch (error) {
       if (mine !== following) return;
       failures += 1;
-      if (error instanceof TypeError && failures < 5) {
+      if (lost(error) && failures < 5) {
         polling = setTimeout(ask, 2000);
         return;
       }
       polling = null;
       show('start');
-      alertText(error instanceof TypeError ? 'We lost the connection to the site. Please try again.' : error.message);
+      alertText(lost(error) ? 'We lost the connection to the site. Please try again.' : error.message);
     }
   };
   ask();
@@ -768,8 +778,9 @@ $('#again').addEventListener('click', () => {
   $('#wallet').focus();
 });
 
-// A link can start a report: /#wallet=<address>&days=7. It stays after the "#", which browsers never send to a
-// server, so no log anywhere links a visitor to a wallet.
+// A link can start a report: /#wallet=<address>&days=7. Browsers do not send the part after "#" when they open a page,
+// and the report is asked for with the address in the body of the request, so the address is never in an address that
+// a web server logs.
 function fromLink() {
   const options = new URLSearchParams(location.hash.slice(1));
   const wallet = options.get('wallet');

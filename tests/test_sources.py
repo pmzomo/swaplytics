@@ -643,3 +643,17 @@ def test_a_server_told_to_rest_while_we_waited_for_it_is_passed_over_for_the_oth
     with solana.within(5):
         assert solana.transaction(SIGS[0]) is not None
     assert told == [1] and first.calls == [] and second.calls == [SIGS[0]] and clock.now == 2
+
+
+def test_a_long_running_cache_clears_out_what_has_expired_by_itself():
+    """Expired entries were only removed when the server started, so a server left running kept every one."""
+    now = [100.0]
+    cache = Cache(clock=lambda: now[0])
+    cache.put('old', 1, 10)
+    now[0] = 200.0
+    cache.put('new', 2, 10_000)                        # within the hour: nothing is cleared yet
+    assert cache._db.execute('SELECT COUNT(*) FROM saved').fetchone()[0] == 2
+    now[0] = 100.0 + 3601
+    cache.put('later', 3, 10_000)                      # an hour on: the expired one goes
+    assert cache._db.execute('SELECT key FROM saved ORDER BY key').fetchall() == [('later',), ('new',)]
+    assert cache.get('new') == 2 and cache.get('later') == 3
