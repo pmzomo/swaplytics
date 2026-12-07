@@ -50,16 +50,17 @@ def ceil(amount: int, bps: int) -> int:
 
 def pump_record(kind, *, amount, first, lp_fee, protocol_fee, with_lp, last, tokens=TOKENS, vault=VAULT,
                 virtual=VIRTUAL, pool=POOL, name='buy_exact_quote_in', lp_bps=20, protocol_bps=5, appended=8,
-                stop_after=None):
+                stop_after=None, limit=0, minimum=1, trader=None):
     """Every field in the public layout, in order. `stop_after` makes an older, shorter record."""
-    fields = [('timestamp', u(1_790_000_000)), ('amount', u(amount)), ('limit', u(0)), ('user base', u(0)),
+    trader = bytes(32) if trader is None else bytes(Pubkey.from_string(trader))
+    fields = [('timestamp', u(1_790_000_000)), ('amount', u(amount)), ('limit', u(limit)), ('user base', u(0)),
               ('user quote', u(0)), ('pool base', u(tokens)), ('pool quote', u(vault)), ('first', u(first)),
               ('lp bps', u(lp_bps)), ('lp fee', u(lp_fee)), ('protocol bps', u(protocol_bps)),
               ('protocol fee', u(protocol_fee)), ('with lp', u(with_lp)), ('last', u(last)),
-              ('pool', bytes(Pubkey.from_string(pool))), ('six addresses', bytes(32 * 6)),
+              ('pool', bytes(Pubkey.from_string(pool))), ('trader', trader), ('five addresses', bytes(32 * 5)),
               ('creator fee', u(95) + u(ceil(with_lp, 95)))]
     if kind == BUY:
-        fields += [('volume', bytes(1 + 8 * 4)), ('minimum', u(1)), ('name', u(len(name), 4) + name.encode())]
+        fields += [('volume', bytes(1 + 8 * 4)), ('minimum', u(minimum)), ('name', u(len(name), 4) + name.encode())]
     fields += [('cashback', u(0) + u(0)), ('buyback', u(0) + u(0)), ('virtual', u(virtual, 16, signed=True)),
                ('the rest', bytes(1 + 8 * 4)), ('appended', bytes(appended))]
     out = bytearray(kind)
@@ -407,12 +408,13 @@ START = at_60_digits(lambda: D(VTOK) / VSOL * 1000)  # tokens for 1 SOL before a
 
 def curve_record(*, sol, tokens, buy, vsol, vtok, rtok, mint=TOKEN, fee_bps=95, fee=None, creator_bps=30,
                  creator_fee=None, name='buy', cashback=0, shareholders=0, quote=None, quote_fee=0, block0=0,
-                 appended=0, stop_after=None):
+                 appended=0, stop_after=None, trader=None):
     """Every field in the public layout, in order. `stop_after` makes an older, shorter record."""
     fee = ceil(sol, fee_bps) if fee is None else fee
     creator_fee = ceil(sol, creator_bps) if creator_fee is None else creator_fee
     fields = [('mint', bytes(Pubkey.from_string(mint))), ('sol', u(sol)), ('tokens', u(tokens)), ('buy', bytes([buy])),
-              ('user', bytes(32)), ('timestamp', u(1_790_000_000)), ('virtual sol', u(vsol)),
+              ('user', bytes(32) if trader is None else bytes(Pubkey.from_string(trader))),
+              ('timestamp', u(1_790_000_000)), ('virtual sol', u(vsol)),
               ('virtual tokens', u(vtok)), ('real sol', u(vsol - VSOL if vsol > VSOL else 0)), ('real tokens', u(rtok)),
               ('fee recipient', bytes(32)), ('fee bps', u(fee_bps)), ('fee', u(fee)), ('creator', bytes(32)),
               ('creator bps', u(creator_bps)), ('creator fee', u(creator_fee)), ('volume', bytes(1 + 8 * 4)),

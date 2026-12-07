@@ -18,6 +18,7 @@ This is the full explanation. The website has a shorter version at `/how`, and t
 12. [Limits](#12-limits)
 13. [Test results](#13-test-results)
 14. [Mistakes we found and fixed](#14-mistakes-we-found-and-fixed)
+15. [Market movement, price limits and what to do next](#15-market-movement-price-limits-and-what-to-do-next)
 
 ## 1. What we measure
 
@@ -238,7 +239,9 @@ that they add up to the rounded total.
 - **Gives dollar prices** for SOL and the stablecoins.
 - **Checks the exact price:** its last price before the swap in the same pool, from candles of one second. If it is more
   than 2% from the exact price, we mark the swap "price moving fast". The cost starts from the pool's price just
-  before the swap, so any move before that is not part of it, and the swap may have cost more than shown.
+  before the swap, so any move before that is not part of it. Section 15 measures that move exactly.
+- **Lists pools:** how much money is in each pool used today (`/pools/multi`), and every pool for a token whose swaps
+  moved the price (`/tokens/{address}/pools`), so the report can point to a deeper pool for the same two tokens.
 
 **A finding:** on Orca, CoinGecko's usual gap from the exact price matched each pool's fee. This suggests that
 CoinGecko's price is the last trade's price, including that trade's fee.
@@ -271,8 +274,9 @@ minutes, and CoinGecko's list of a wallet's trades for 2 minutes.
 
 ## 12. Limits
 
-- **Trades just before the swap.** The cost starts from the pool's price just before the swap. If someone traded just
-  before it and moved the price, that is not counted. We never say that a swap was attacked.
+- **Trades just before the swap.** The cost starts from the pool's price just before the swap. Section 15 shows what
+  happened before that, for the 10 largest swaps through a single pool. It never says why someone traded just before a
+  swap, because we cannot see whether they planned it.
 - **Better routes.** We cannot say whether another app or route would have been cheaper.
 - **Failed transactions** are not included, because CoinGecko only lists swaps that went through.
 - **Other services.** Only PumpSwap, Orca and pump.fun's launch curve are measured. pump.fun curves priced in a token
@@ -436,3 +440,81 @@ We kept a record of every mistake, because each one changed a rule.
   transaction's log had been cut short. If an earlier transaction cannot be read, we cannot tell whether it traded in
   the pool, so that comparison is now dropped rather than made against an older trade. The rules and checks did not
   change.
+
+## 15. Market movement, price limits and what to do next
+
+Added on 7 December 2026. These answer three questions the cost alone does not: did the price move before my swap, was
+my swap protected, and what should I change?
+
+### Market movement
+
+People decide to swap when their app shows a price. The swap lands a few seconds later. Market movement is how much
+worse (or better) the pool's price was just before the swap than about 10 seconds (25 slots) earlier, because of other
+people's trades. It is not a fee, so it is never part of the cost.
+
+How it is measured (`movement.py`):
+
+1. `getSignaturesForAddress` lists the transactions that used the pool before the swap, newest first, in the order they
+   ran: up to 1,000 at a time, because a busy pool can have more than 160 in 10 seconds.
+2. The latest earlier trade in the pool must leave it exactly as the swap found it. A liquidity change keeps the price,
+   so a difference of under one part in a billion still counts. Anything else means there is no answer.
+3. The price 10 seconds earlier is the price after the last trade at least 25 slots before the swap.
+4. Trades in the same block, just before the swap, are read too. If they pushed the price against the trader, the report
+   says by how much and who made them, from their own records. Bots sometimes do this on purpose, but traders also do
+   it by chance, so the report never says why.
+
+The one assumption is that the trader saw the price about 10 seconds before the swap. The 10 largest single pool swaps
+in a report are checked, for up to a minute, because old transactions are slow to read from free servers. In dollars,
+market movement is shown as a share of what was paid, so it is never more than the swap itself, even when a new token's
+price jumps several times over in seconds.
+
+**Tested on 7 December 2026** with 80 single pool swaps from the final test's sample, spread across the three
+services. 59 were measured. 18 were in pools too busy to look back 10 seconds within the reading limits, 2 in pools too
+new, and 1 had an earlier transaction that could not be read. In none of the 80 did the latest earlier trade fail to
+leave the pool exactly as the swap found it, which is the check that Solana's order can be trusted.
+
+| Service | Measured | Price moved 2% or more against the trader | Middle movement | Pushed in the same block (0.1% or more) |
+|---|---:|---:|---:|---:|
+| PumpSwap | 27 of 37 | 8 | 0.18% | 4 |
+| pump.fun's curve | 25 of 34 | 9 | 0.59% | 3 |
+| Orca | 7 of 9 | 0 | 0.01% | 0 |
+
+On new tokens, prices often move several percent in the seconds before a swap, and in 7 of the 59 measured swaps, trades
+in the same block pushed the price against the trader.
+
+### Price limits
+
+The trader's limit (the slippage setting) is the worst price at which the swap would still go through. PumpSwap's records
+hold it: a buy's most to pay, or, for an amount to spend, the fewest tokens to get; a sale's least to receive. For
+pump.fun's curve, it is in the instruction the wallet called (`idl/pump.json`: `buy`, `buy_v2`, `buy_v3` with a most to
+pay; `buy_exact_sol_in`, `buy_exact_quote_in_v2`, `buy_exact_quote_in_v3` with a fewest tokens; `sell`, `sell_v2`,
+`sell_v3` with a least SOL). The instruction must be the one the record names, for the same amounts. Orca's limits are
+not read yet.
+
+A limit is only shown when the wallet's transaction called the pool's program directly. Routers check their own limit
+and pass the pool another. In the final test's sample:
+
+| PumpSwap trades | Real limit | 98% or more | Exactly the amount traded |
+|---|---:|---:|---:|
+| Called directly (375) | 276 | 98 | 1 |
+| Through another program (185) | 34 | 131 | 20 |
+
+Every one of the 567 limits was kept, which shows the fields are read correctly. For pump.fun, the 9 direct trades we
+could still fetch also kept their limits, and 2 of them had no limit at all.
+
+### What to do next
+
+`advice.py` turns each swap's numbers into suggestions, with one rule each, written down before we looked at any
+wallet's results:
+
+| Suggestion | Rule |
+|---|---|
+| Trade less at once in small pools | Price impact of 1% or more. It also gives the amount that would have moved the pool by 1%: for a simple pool and for pump.fun's curve, price impact is t / (R + t) for an amount t, so the swap's own impact gives the pool's amount R exactly. For Orca it is close while the price stays in one range. |
+| Use a deeper pool | Price impact of 0.5% or more, and CoinGecko lists another pool for the same two tokens today with at least 3 times the money and at least $10,000 |
+| Set a tighter price limit | The swap would still have gone through at a price 10% or more worse |
+| Watch for trades just before yours | Trades in the same block pushed the price 0.1% or more against the swap |
+| The price was moving fast | Market movement of 2% or more against the trader |
+| Check your trading app's fee | 0.5% or more of the swap went somewhere other than the pool |
+
+The summary shows the three worth most: money already lost first, then risks and suggestions. Every number in a swap's
+working is labelled Exact, CoinGecko or Assumption.

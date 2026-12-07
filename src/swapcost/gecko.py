@@ -61,6 +61,50 @@ class Token:
     name: str
 
 
+@dataclass(frozen=True)
+class Pool:
+    """A pool as CoinGecko lists it today. `liquidity` is the US dollar value of everything in it, if known."""
+    address: str
+    dex: str                   # CoinGecko's name for the trading service, such as "raydium"
+    name: str                  # such as "BONK / SOL"
+    tokens: tuple[str, str]    # its two tokens
+    liquidity: Decimal | None
+
+
+# CoinGecko's names for trading services, as people know them. Anything else is shown with its own name.
+DEX_NAMES = {'pumpswap': 'PumpSwap', 'pump-fun': 'pump.fun', 'orca': 'Orca', 'raydium': 'Raydium',
+             'raydium-clmm': 'Raydium', 'raydium-cp': 'Raydium', 'raydium-launchlab': 'Raydium LaunchLab',
+             'meteora': 'Meteora', 'meteora-damm-v2': 'Meteora', 'meteora-dbc': 'Meteora', 'lifinity-v2': 'Lifinity',
+             'phoenix': 'Phoenix', 'fluxbeam': 'FluxBeam'}
+
+
+def dex_name(dex: str) -> str:
+    return DEX_NAMES.get(dex) or ' '.join(part.capitalize() for part in dex.split('-') if part)[:40]
+
+
+def _token_id(value: Any) -> str:
+    """CoinGecko names a token "solana_<address>"."""
+    if not isinstance(value, str) or not value.startswith('solana_'):
+        raise ValueError('not a Solana token')
+    return _address(value[7:])
+
+
+def parse_pool(row: Any) -> Pool:
+    """Raises ValueError if anything we need is missing or does not make sense."""
+    try:
+        a, links = row['attributes'], row['relationships']
+        tokens = (_token_id(links['base_token']['data']['id']), _token_id(links['quote_token']['data']['id']))
+        dex = links['dex']['data']['id']
+        reserve = a.get('reserve_in_usd')
+        liquidity = None
+        if isinstance(reserve, str | Decimal) and len(str(reserve)) <= 80:
+            value = Decimal(str(reserve))
+            liquidity = value if value.is_finite() and value >= 0 else None
+        return Pool(_address(a['address']), clean(dex, 40), clean(a.get('name'), 80), tokens, liquidity)
+    except (KeyError, TypeError, InvalidOperation) as exc:
+        raise ValueError('missing') from exc
+
+
 def _address(value: Any) -> str:
     if not isinstance(value, str) or str(Pubkey.from_string(value)) != value:
         raise ValueError('not an address')
@@ -239,6 +283,49 @@ class Gecko:
                 self.cache.put(f'token:1:{mint}', [token.symbol, token.name] if token and token.symbol else [], DAY)
         return found
 
+    def pools(self, addresses: Iterable[str]) -> dict[str, Pool]:
+        """What CoinGecko knows about these pools today. A pool it does not list is left out."""
+        found: dict[str, Pool] = {}
+        missing = []
+        for address in dict.fromkeys(addresses):
+            cached = self.cache.get(f'pool:1:{address}')
+            if cached is None:
+                missing.append(address)
+            elif cached:
+                found[address] = _pool_from(cached)
+        for start in range(0, len(missing), 30):
+            batch = missing[start:start + 30]
+            body = self._get(f'{SOLANA}/pools/multi/{",".join(batch)}', {})
+            listed = {}
+            for row in body.get('data') or [] if isinstance(body, dict) else []:
+                try:
+                    pool = parse_pool(row)
+                except ValueError:
+                    continue
+                listed[pool.address] = pool
+            for address in batch:
+                pool = listed.get(address)
+                if pool:
+                    found[address] = pool
+                self.cache.put(f'pool:1:{address}', _pool_to(pool) if pool else [], 1800)
+        return found
+
+    def token_pools(self, token: str) -> list[Pool]:
+        """The pools CoinGecko lists for a token today, the most traded first (at most 20)."""
+        key = f'token-pools:1:{token}'
+        cached = self.cache.get(key)
+        if cached is not None:
+            return [_pool_from(row) for row in cached]
+        body = self._get(f'{SOLANA}/tokens/{token}/pools', {'page': 1})
+        found = []
+        for row in body.get('data') or [] if isinstance(body, dict) else []:
+            try:
+                found.append(parse_pool(row))
+            except ValueError:
+                continue
+        self.cache.put(key, [_pool_to(pool) for pool in found], 1800)
+        return found
+
     def dollar_prices(self, coin_id: str, start: int, end: int) -> list[tuple[int, Decimal]]:
         """CoinGecko's price history in US dollars, usually hourly, from a little before `start` to `end`."""
         start, end = start - 7200, end + 7200
@@ -253,6 +340,16 @@ class Gecko:
                             and r[1].is_finite() and r[1] > 0)
             self.cache.put(key, cached, 600)
         return [(t, Decimal(p)) for t, p in cached]
+
+
+def _pool_to(pool: Pool) -> list[Any]:
+    liquidity = None if pool.liquidity is None else str(pool.liquidity)
+    return [pool.address, pool.dex, pool.name, list(pool.tokens), liquidity]
+
+
+def _pool_from(saved: list[Any]) -> Pool:
+    address, dex, name, tokens, liquidity = saved
+    return Pool(address, dex, name, (tokens[0], tokens[1]), None if liquidity is None else Decimal(liquidity))
 
 
 def price_near(history: list[tuple[int, Decimal]], when: int) -> Decimal | None:

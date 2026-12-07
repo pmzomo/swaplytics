@@ -6,6 +6,7 @@ import pytest
 
 from swapcost import report
 from swapcost.exact import CURVE_HELD_BACK, PUMPFUN
+from swapcost.exact import PUMPSWAP as PUMP_PROGRAM
 from swapcost.gecko import Leg, Token, TooMany
 from swapcost.report import Measured, ReportError, Skipped, Stopped, build, measure, route, together
 from swapcost.swaps import SOL
@@ -28,7 +29,10 @@ from .test_exact import (
     log,
     orca,
 )
+from .test_movement import trade
 from .test_swaps import NEW_PROGRAM, Tx
+
+POOL_QUOTE = EFFECTIVE
 
 WALLET, OTHER = key(42), key(43)
 T = 1_790_000_000
@@ -206,6 +210,12 @@ class FakeGecko:
     def tokens(self, mints):
         return {TOKEN: Token('PUMP', 'Pump Token')}
 
+    def pools(self, addresses):
+        return {}
+
+    def token_pools(self, token):
+        return []
+
 
 class FakeChain:
     def __init__(self, txs):
@@ -219,6 +229,9 @@ class FakeChain:
 
     def may_charge_fee(self, mints):
         return dict.fromkeys(mints, False)
+
+    def history(self, address, before, limit):
+        return []
 
 
 def run(gecko, chain, days=7, **options):
@@ -248,7 +261,8 @@ def test_a_full_report_with_totals_that_add_up():
     assert result['tokens'] == {TOKEN: {'symbol': 'PUMP', 'name': 'Pump Token'}}
     assert {s['reason'] for s in result['skipped']} == {'unreadable', 'not_a_swap', 'not_found'}
     assert all(s['message'] for s in result['skipped'])
-    assert steps[0] == ('trades', 0, 0) and ('transactions', 3, 3) in steps and steps[-1] == ('dollars', 0, 0)
+    assert steps[0] == ('trades', 0, 0) and ('transactions', 3, 3) in steps and ('dollars', 0, 0) in steps
+    assert ('movement', 1, 1) in steps and steps[-1] == ('pools', 0, 0)
 
 
 def test_a_transaction_through_a_service_we_cannot_read_is_not_read_from_solana():
@@ -342,3 +356,45 @@ def test_an_empty_period_is_a_report_with_nothing_in_it():
     result = run(FakeGecko(), FakeChain({}))
     assert result['swaps'] == result['skipped'] == [] and result['summary']['measured'] == 0
     assert 'usd' not in result['summary']
+
+
+def test_a_report_shows_the_price_before_each_swap_and_what_to_do_next():
+    """Another trader bought just before this swap, in the same block, and nobody traded in the 10 seconds before."""
+    pusher = key(60)
+    before = (TOKENS + TOKENS // 50, POOL_QUOTE - POOL_QUOTE // 50)
+    earlier = {'A': trade(TOKENS // 50, POOL_QUOTE // 50, tokens_after=TOKENS, effective_after=POOL_QUOTE,
+                          trader=pusher),
+               'C': trade(5, 5, tokens_after=before[0], effective_after=before[1])}
+
+    class Pool(FakeChain):
+        def history(self, address, before_signature, limit):
+            assert address == POOL and before_signature == 'sig'
+            return [{'signature': 'A', 'slot': 7, 'time': T, 'failed': False},
+                    {'signature': 'C', 'slot': 7 - 30, 'time': T - 12, 'failed': False}]
+
+        def transaction(self, signature):
+            if signature in earlier:
+                return {'meta': {'err': None, 'logMessages': log(PUMP_PROGRAM, earlier[signature])}}
+            return super().transaction(signature)
+
+    result = run(FakeGecko(legs()), Pool({'sig': buy_tx()}))
+    row = result['swaps'][0]
+    moved = row['movement']
+    assert moved['seconds'] == 12 and moved['others'] == 1 and moved['same_block'] == 1 and moved['reference'] == 'C'
+    assert moved['traders'] == 1 and moved['pushers'] == [pusher] and moved['share'] == moved['pushed']
+    assert D('3.9') < D(moved['share']) < D('4.1')                       # bought 2% of the pool: about 4% dearer
+    assert D(moved['usd']) == (D('151.8') * D(moved['share']) / 100).quantize(D('0.01'))
+    kinds = {item['kind'] for item in row['advice']}
+    assert {'block', 'moving'} <= kinds
+    summary = result['summary']
+    assert (summary['movement']['checked'], summary['movement']['big'], summary['movement']['pushed']) == (1, 1, 1)
+    assert {group['kind'] for group in summary['advice']} >= {'block', 'moving'}
+    assert D(row['limit']['room']) > 99  # the test record's own minimum is 1 token, so almost no limit
+
+
+def test_a_swap_that_was_not_checked_says_why():
+    result = run(FakeGecko(legs()), FakeChain({'sig': buy_tx()}))
+    assert result['swaps'][0]['movement'] == {'reason': 'new',
+                                              'message': 'The pool is too new to look back 10 seconds.'}
+    assert result['summary']['movement'] == {'checked': 0, 'big': 0, 'pushed': 0, 'against': None, 'favour': None,
+                                             'pushed_usd': None}

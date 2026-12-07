@@ -11,10 +11,14 @@ from typing import Any
 
 from solders.pubkey import Pubkey
 
+from . import advice as next_steps
 from .chain import Chain, ChainError
 from .cost import NoPrice, Parts, split
 from .exact import NAMES, Fill, read_fill
-from .gecko import Gecko, GeckoError, Leg, Token, price_near
+from .gecko import Gecko, GeckoError, Leg, Pool, Token, dex_name, price_near
+from .movement import REASONS as MOVE_REASONS
+from .movement import Movement, NoMovement
+from .movement import measure as measure_movement
 from .swaps import REASONS as SWAP_REASONS
 from .swaps import SOL, NotMeasured, Swap, read_swap
 
@@ -31,6 +35,9 @@ SETTLE = 600                  # seconds: CoinGecko needs a few minutes to list n
 FAST = Decimal('0.02')        # CoinGecko's last price this far from the exact price: the price was moving fast
 TOO_SMALL = Decimal('0.0001')  # rounding could change the cost by more than 0.01% of the swap
 WORKERS = 4
+MOVE_LIMIT = 10    # swaps checked for market movement: the largest first
+MOVE_SECONDS = 60  # and for at most this long, because old transactions are slow to read from free servers
+TOKEN_LIMIT = 8    # tokens whose other pools are looked up on CoinGecko
 
 REASONS = {
     **SWAP_REASONS,
@@ -204,7 +211,8 @@ def check_wallet(wallet: str) -> str:
 
 
 def build(gecko: Gecko, chain: Chain, wallet: str, days: int, *, now: float | None = None,
-          progress: Callable[[str, int, int], None] = lambda *_: None, workers: int = WORKERS) -> dict[str, Any]:
+          progress: Callable[[str, int, int], None] = lambda *_: None, workers: int = WORKERS,
+          clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
     wallet = check_wallet(wallet)
     if days not in DAYS:
         raise ReportError('Choose 1, 7 or 30 days.')
@@ -268,15 +276,60 @@ def build(gecko: Gecko, chain: Chain, wallet: str, days: int, *, now: float | No
     needed = {MONEY[t] for m in measured for t in [m.legs[0].paid, *(leg.received for leg in m.legs)] if t in MONEY}
     dollars = {coin: gecko.dollar_prices(coin, start, end) for coin in sorted(needed | {'solana'})}
     names = gecko.tokens({m.swap.paid_mint for m in measured} | {m.swap.received_mint for m in measured})
-    return _assemble(wallet, days, start, end, results, checks, dollars, names)
+    movements = _movements(chain, wallet, measured, dollars, progress, clock)
+    progress('pools', 0, 0)
+    pools, listed = _pools(gecko, measured)
+    return _assemble(wallet, days, start, end, results, checks, dollars, names, movements, pools, listed)
+
+
+def _movements(chain: Chain, wallet: str, measured: list[Measured], dollars: dict[str, list[tuple[int, Decimal]]],
+               progress: Callable[[str, int, int], None],
+               clock: Callable[[], float]) -> dict[str, Movement | NoMovement]:
+    """Market movement for the largest single pool swaps, until the time limit."""
+    single = [m for m in measured if len(m.fills) == 1]
+    chosen = sorted(single, key=lambda m: (-(dollar_value(m, dollars) or 0), -m.swap.time))[:MOVE_LIMIT]
+    found: dict[str, Movement | NoMovement] = {}
+    progress('movement', 0, len(chosen))
+    deadline = clock() + MOVE_SECONDS
+    for count, m in enumerate(chosen, 1):
+        if clock() > deadline:
+            break
+        found[m.swap.signature] = measure_movement(chain, signature=m.swap.signature, slot=m.swap.slot,
+                                                   time=m.swap.time, pool=m.legs[0].pool, fill=m.fills[0],
+                                                   wallet=wallet)
+        progress('movement', count, len(chosen))
+    return found
+
+
+def _pools(gecko: Gecko, measured: list[Measured]) -> tuple[dict[str, Pool], dict[str, list[Pool]]]:
+    """CoinGecko's view of the pools used, and of other pools for tokens whose swaps moved the price. This only
+    adds advice, so if CoinGecko cannot answer, the report goes on without it."""
+    try:
+        used = gecko.pools({leg.pool for m in measured for leg in m.legs})
+    except GeckoError:
+        return {}, {}
+    moved = [m for m in measured if len(m.fills) == 1 and m.parts.impact >= m.parts.expected * next_steps.SOME_IMPACT]
+    tokens = [token for m in moved for token in (m.legs[0].paid, m.legs[0].received) if token not in MONEY]
+    listed: dict[str, list[Pool]] = {}
+    for token in list(dict.fromkeys(tokens))[:TOKEN_LIMIT]:
+        try:
+            listed[token] = gecko.token_pools(token)
+        except GeckoError:
+            break
+    return used, listed
 
 
 def _assemble(wallet: str, days: int, start: int, end: int, results: list[Measured | Skipped],
               checks: dict[str, tuple[Decimal, int] | None], dollars: dict[str, list[tuple[int, Decimal]]],
-              names: dict[str, Token]) -> dict[str, Any]:
+              names: dict[str, Token], movements: dict[str, Movement | NoMovement] | None = None,
+              pools: dict[str, Pool] | None = None, listed: dict[str, list[Pool]] | None = None) -> dict[str, Any]:
+    movements, pools, listed = movements or {}, pools or {}, listed or {}
     rows, skipped = [], []
     sums: dict[str, Decimal] = defaultdict(Decimal)
     counts: Counter[str] = Counter()
+    all_advice: list[tuple[str, next_steps.Advice]] = []
+    moved = {'checked': 0, 'against': Decimal(0), 'favour': Decimal(0), 'big': 0, 'pushed': 0, 'pushed_usd': Decimal(0),
+             'priced': 0}
     for result in sorted(results, key=lambda r: -(r.swap.time if isinstance(r, Measured) else r.time or 0)):
         if isinstance(result, Skipped):
             counts[result.reason] += 1
@@ -284,6 +337,10 @@ def _assemble(wallet: str, days: int, start: int, end: int, results: list[Measur
                             'message': REASONS[result.reason], 'detail': result.detail})
             continue
         row = _row(result, checks.get(result.swap.signature), dollars)
+        movement = movements.get(result.swap.signature)
+        _add_movement(row, result, movement, moved)
+        found = _advise(row, result, movement, pools, listed)
+        all_advice += [(result.swap.signature, item) for item in found]
         rows.append(row)
         if row['usd'] is None:
             counts['not_valued'] += 1
@@ -293,9 +350,19 @@ def _assemble(wallet: str, days: int, start: int, end: int, results: list[Measur
         counts['fast'] += row['check']['fast']
     for row in rows:
         row.pop('_exact')
+        row.pop('_value')
     summary: dict[str, Any] = {'transactions': len(results), 'measured': len(rows), 'skipped': len(skipped),
                                'not_valued': counts.pop('not_valued', 0), 'fast': counts.pop('fast', 0),
                                'reasons': dict(counts.most_common())}
+    summary['movement'] = {'checked': moved['checked'], 'big': moved['big'], 'pushed': moved['pushed'],
+                           'against': _usd(moved['against']) if moved['priced'] else None,
+                           'favour': _usd(moved['favour']) if moved['priced'] else None,
+                           'pushed_usd': _usd(moved['pushed_usd']) if moved['priced'] else None}
+    summary['advice'] = [{**group, 'usd': _usd(group['usd']) if group['priced'] else None,
+                          'share': plain(group['share'] * 100, 4)}
+                         for group in next_steps.summary(all_advice)]
+    for group in summary['advice']:
+        group.pop('priced')
     if sums['value']:
         summary['usd'] = {'value': str(sums['value'].quantize(Decimal('0.01'), ROUND_HALF_UP)),
                           **together({k: sums[k] for k in ('fees', 'impact', 'other')}, 2)}
@@ -342,8 +409,81 @@ def _row(m: Measured, check: tuple[Decimal, int] | None, dollars: dict[str, list
         'extras': {k: plain(v) for k, v in extras.items()},
         'check': {'gap': None if gap is None else plain(gap * 100, 4), 'age': age,
                   'fast': gap is not None and abs(gap) > FAST},
+        'limit': None if len(m.fills) != 1 or m.fills[0].room is None else {'room': plain(m.fills[0].room * 100, 4)},
         '_exact': exact or {},
+        '_value': value if usd is not None else None,
     }
+
+
+def _usd(amount: Decimal) -> str:
+    return str(amount.quantize(Decimal(1).scaleb(-places_for(amount)), ROUND_HALF_UP))
+
+
+def _share_usd(value: Decimal | None, share: Decimal) -> str | None:
+    """A share of what the trader paid, in dollars. A price that moved by `share` gave them that much less (or more)
+    for their money. Never more than what they paid, even when a new token's price jumps several times over."""
+    if value is None:
+        return None
+    return _usd(value * min(share, Decimal(1)))
+
+
+def _add_movement(row: dict[str, Any], m: Measured, movement: Movement | NoMovement | None,
+                  moved: dict[str, Any]) -> None:
+    if isinstance(movement, Movement):
+        value = row['_value']
+        row['movement'] = {
+            'share': plain(movement.share * 100, 4), 'usd': _share_usd(value, movement.share),
+            'seconds': movement.seconds, 'others': movement.others, 'same_block': movement.same_block,
+            'pushed': None if movement.pushed is None else plain(movement.pushed * 100, 4),
+            'pushed_usd': None if not movement.pushed else _share_usd(value, movement.pushed),
+            'traders': len(movement.pushers), 'pushers': list(movement.pushers[:5]), 'reference': movement.reference}
+        moved['checked'] += 1
+        moved['big'] += movement.share >= next_steps.MOVED
+        moved['pushed'] += bool(movement.pushed and movement.pushed >= next_steps.PUSHED)
+        if value is not None:
+            moved['priced'] += 1
+            amount = Decimal(row['movement']['usd'] or 0)
+            moved['against' if amount > 0 else 'favour'] += abs(amount)
+            if row['movement']['pushed_usd']:
+                moved['pushed_usd'] += Decimal(row['movement']['pushed_usd'])
+        return
+    reason = movement.reason if isinstance(movement, NoMovement) else 'route' if len(m.fills) != 1 else 'not_checked'
+    row['movement'] = {'reason': reason, 'message': MOVE_REASONS[reason]}
+
+
+def _advise(row: dict[str, Any], m: Measured, movement: Movement | NoMovement | None, pools: dict[str, Pool],
+            listed: dict[str, list[Pool]]) -> list[next_steps.Advice]:
+    single = len(m.fills) == 1
+    used = pools.get(m.legs[0].pool) if single else None
+    deeper = None
+    if single:
+        for token in (m.legs[0].paid, m.legs[0].received):
+            deeper = deeper or next_steps.deeper_pool(used, listed.get(token, []))
+    found = next_steps.for_swap(fill=m.fills[0] if single else None, expected=m.parts.expected,
+                                impact=m.parts.impact, other=m.parts.other, value=row['_value'], paid=m.swap.paid,
+                                movement=movement if isinstance(movement, Movement) else None, deeper=deeper)
+    for pool in row['pools']:
+        info = pools.get(pool['address'])
+        pool['liquidity'] = None if info is None or info.liquidity is None else _usd(info.liquidity)
+    row['advice'] = [_advice_row(item) for item in found]
+    return found
+
+
+def _advice_row(item: next_steps.Advice) -> dict[str, Any]:
+    out: dict[str, Any] = {'kind': item.kind, 'share': plain(item.share * 100, 4),
+                           'usd': None if item.usd is None else _usd(item.usd)}
+    if item.keep_under is not None:
+        out['keep_under'] = plain(item.keep_under, 6)
+        out['keep_under_usd'] = None if item.keep_under_usd is None else _usd(item.keep_under_usd)
+    if item.pool is not None:
+        out['pool'] = {'address': item.pool.address, 'dex': dex_name(item.pool.dex), 'name': item.pool.name,
+                       'liquidity': None if item.pool.liquidity is None else _usd(item.pool.liquidity)}
+        out['times'] = None if item.times is None else plain(item.times, 3)
+    if item.seconds is not None:
+        out['seconds'] = item.seconds
+    if item.others is not None:
+        out['others'] = item.others
+    return out
 
 
 __all__ = ['DAYS', 'MAX_TRANSACTIONS', 'NAMES', 'REASONS', 'Measured', 'ReportError', 'Skipped', 'Stopped', 'build',

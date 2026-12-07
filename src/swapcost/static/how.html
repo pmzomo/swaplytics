@@ -19,8 +19,9 @@
   <div class="intro">
     <h1>How it works</h1>
     <p class="lead">When you swap tokens, your wallet shows the network fee. The real cost is usually bigger: pools charge
-      trading fees, and a big swap moves the price against you. Swaplytics works these out for each swap, from the
-      record that the trading program wrote at the moment of the swap.</p>
+      trading fees, a big swap moves the price against you, and other people's trades can move it just before yours.
+      Swaplytics works out each of these separately, from the records the trading programs wrote at the moment of the
+      swap, and tells you what to do about them next time.</p>
   </div>
 
   <h2 id="parts">What the report shows</h2>
@@ -33,14 +34,84 @@
         protocol fee, and the token creator's fee if there is one. On Orca: the pool's fee and the protocol fee. On
         pump.fun's launch curve: the protocol fee and the creator fee.</dd></div>
     <div><dt><span class="key impact" aria-hidden="true"></span>Price impact</dt>
-      <dd>A pool's price gets worse as a swap gets bigger. This is the gap between the pool's price just before your
-        swap and the average price your swap got, before fees.</dd></div>
-    <div><dt><span class="key other" aria-hidden="true"></span>Other costs</dt>
+      <dd>The slippage your own swap caused. A pool's price gets worse as a swap gets bigger. This is the gap between the
+        pool's price just before your swap and the average price your swap got, before fees.</dd></div>
+    <div><dt><span class="key other" aria-hidden="true"></span>App and other fees</dt>
       <dd>Anything that did not reach a pool, or did not reach you. For example, a trading app may keep 1% of what you
         swap.</dd></div>
   </dl>
   <p>Network fees, tips, account deposits and SOL sent to other accounts in the same transaction are listed on their own,
     under "Also paid". They are not part of the hidden cost.</p>
+
+  <h2 id="movement">The price before your swap</h2>
+  <p>You decide to swap when your app shows you a price. Your swap lands a few seconds later. If other people trade in
+    the pool in between, you get a different price than you saw. This is <strong>market movement</strong>. It is not a
+    fee, so it is never added to the cost: it is shown on its own.</p>
+  <p>We measure it with Solana alone. Solana lists the transactions that used the pool before your swap, in the order
+    they ran. We read the pool's own trade records and take its price about 10 seconds earlier (25 slots). Market movement
+    is how much worse, or better, the price was just before your swap than at that moment.</p>
+  <p>Before we trust that list, the latest earlier trade must leave the pool <em>exactly</em> as your swap found it. If
+    it does not, we give no answer. We check the 10 largest swaps in a report, for up to a minute, because older
+    transactions are slow to read from free servers.</p>
+  <p><strong>Trades in the same block.</strong> When trades land in the same block as yours, just before it, and push the
+    price against you, we show how much, and who made them. Bots sometimes do this on purpose, buying just before you
+    and selling just after. Other traders do it by chance, so we say what happened, never why.</p>
+
+  <h2 id="limit">Your price limit (slippage)</h2>
+  <p>When you swap, your app sets a limit: the worst price you will accept. If the price is worse, the swap fails
+    instead. A wide limit lets the price move a long way against you, which is exactly what bots look for. We show how
+    much worse your swap could have gone and still gone through.</p>
+  <p>We only show it when your wallet called the pool's program directly, because then that program checked your limit.
+    When an app goes through a router, such as Jupiter, the router checks its own limit and gives the pool one that says
+    nothing about yours. In our final test's sample, 151 of the 185 PumpSwap trades made through another program had a
+    limit of 98% or more, or exactly the amount traded. Of the 375 that called PumpSwap directly, 98 had a limit of 98%
+    or more: almost no protection. Every limit in the sample was kept, which shows that we read them correctly.</p>
+
+  <h2 id="next">What to do next</h2>
+  <p>Each suggestion comes from your own swaps, with one rule each. We set these limits before looking at any wallet's
+    results:</p>
+  <div class="table-scroll"><table>
+    <thead><tr><th scope="col">Suggestion</th><th scope="col">When we give it</th></tr></thead>
+    <tbody>
+      <tr><td>Trade less at once in small pools</td><td>Your swap's price impact was 1% or more. We also work out the
+        amount that would have moved that pool by 1%: for a simple pool, price impact is t ÷ (R + t) for an amount t,
+        where R is the pool's own amount, so your swap's impact gives R exactly.</td></tr>
+      <tr><td>Use a deeper pool</td><td>Your price impact was 0.5% or more, and CoinGecko lists another pool for the same
+        two tokens today with at least 3 times the money and at least $10,000.</td></tr>
+      <tr><td>Set a tighter price limit</td><td>Your swap would still have gone through at a price 10% or more
+        worse.</td></tr>
+      <tr><td>Watch for trades just before yours</td><td>Trades in the same block pushed the price 0.1% or more against
+        you.</td></tr>
+      <tr><td>The price was moving fast</td><td>The price moved 2% or more against you in the 10 seconds before your
+        swap.</td></tr>
+      <tr><td>Check your trading app's fee</td><td>0.5% or more of your swap went somewhere other than the pool.</td></tr>
+    </tbody>
+  </table></div>
+  <p>The report shows the three that matter most: money you already lost first, then risks and suggestions.</p>
+
+  <h2 id="sources">Where each number comes from</h2>
+  <p>Every number in a report is labelled in its working: <strong>Exact</strong> when it comes straight from Solana or
+    a trading program's own record, <strong>CoinGecko</strong> when it comes from CoinGecko, and
+    <strong>Assumption</strong> when it depends on one.</p>
+  <div class="table-scroll"><table>
+    <thead><tr><th scope="col">Number</th><th scope="col">Source</th><th scope="col">Exact or not</th></tr></thead>
+    <tbody>
+      <tr><td>Trading fees, price impact, app and other fees</td><td>The pool's own record, and your wallet's balances on
+        Solana</td><td>Exact</td></tr>
+      <tr><td>Market movement</td><td>The pool's earlier trade records, in Solana's order</td><td>Exact prices. Assumes
+        you saw the price about 10 seconds before your swap</td></tr>
+      <tr><td>Trades in the same block</td><td>The pool's trade records in that block</td><td>Exact</td></tr>
+      <tr><td>Your price limit</td><td>Your swap's own limit, when the pool's program checked it</td><td>Exact</td></tr>
+      <tr><td>Dollar values</td><td>CoinGecko's hourly price of SOL or a dollar stablecoin</td><td>Can be off by as much
+        as SOL moved within that hour</td></tr>
+      <tr><td>Which swaps you made</td><td>CoinGecko's list of the wallet's trades</td><td>Checked against
+        Solana</td></tr>
+      <tr><td>Pool sizes and deeper pools</td><td>CoinGecko's pool lists, today</td><td>Today's, not at the time of your
+        swap</td></tr>
+      <tr><td>"Price moving fast"</td><td>CoinGecko's last price, from one second candles</td><td>A check, never part of a
+        cost</td></tr>
+    </tbody>
+  </table></div>
 
   <h3>An example with round numbers</h3>
   <p>The pool's record says its price just before your swap was 150 USDC for 1 SOL. You paid 2 SOL, which at that price
@@ -50,7 +121,7 @@
     <tbody>
       <tr><td>Trading fees</td><td class="num">0.75</td></tr>
       <tr><td>Price impact</td><td class="num">0.45</td></tr>
-      <tr><td>Other costs (an app's fee)</td><td class="num">2.10</td></tr>
+      <tr><td>App and other fees</td><td class="num">2.10</td></tr>
       <tr><th scope="row">Cost</th><td class="num"><strong>3.30</strong></td></tr>
     </tbody>
   </table></div>
@@ -134,9 +205,9 @@
   <ul>
     <li>It finds the wallet's swaps, and the pools and trading services they used.</li>
     <li>It gives the tokens' names, and the dollar prices of SOL and stablecoins.</li>
+    <li>It lists every pool for a token, with how much money is in each, so we can point you to a deeper one.</li>
     <li>It gives its last price before each swap, from candles of one second. If that price is more than 2% from the
-      pool's exact price, we mark the swap "price moving fast". A change before a swap is not part of its cost, so that
-      swap may have cost more than shown.</li>
+      pool's exact price, we mark the swap "price moving fast".</li>
   </ul>
   <p>We also found that on Orca, CoinGecko's usual gap from the exact price matched each pool's fee. This suggests that
     CoinGecko's price is the last trade's price, including that trade's fee.</p>
@@ -152,9 +223,11 @@
 
   <h2 id="limits">What the report cannot tell you</h2>
   <ul>
-    <li><strong>Trades just before yours.</strong> The cost starts from the pool's price just before your swap. If
-      someone traded just before you and moved the price, that is not counted. We never say that a swap was
-      attacked.</li>
+    <li><strong>Why someone traded just before you.</strong> We show trades in the same block that pushed the price, but
+      we cannot see whether they were planned, so we never say that a swap was attacked. Market movement is checked for
+      the 10 largest swaps in a report, and only for swaps through a single pool.</li>
+    <li><strong>The price your app showed you.</strong> We do not know exactly when you saw it, so market movement assumes
+      about 10 seconds before your swap.</li>
     <li><strong>Whether another app or route was cheaper.</strong> We do not know what they would have offered at that
       moment.</li>
     <li><strong>Failed transactions.</strong> CoinGecko only lists swaps that went through, so the network fees of failed
@@ -169,10 +242,13 @@
 
   <h2 id="tests">How we tested it</h2>
   <ul>
-    <li>Over 300 automated tests. We also broke 64 protections on purpose, one at a time, and the tests caught every
+    <li>Over 400 automated tests. We also broke 64 protections on purpose, one at a time, and the tests caught every
       one. Three were only caught after we added tests for them.</li>
     <li>In our development sample, all 94 PumpSwap trades and all 96 Orca trades fit their records, and CoinGecko listed
       the same amounts for every one.</li>
+    <li>Market movement, on 80 swaps from the final test's sample: 59 were measured, and in none did the latest earlier
+      trade fail to leave the pool exactly as the swap found it. In 17 of the 59, the price moved 2% or more against the
+      trader in the seconds before the swap. In 7, trades in the same block pushed it against them.</li>
     <li>For the final test, we wrote the rules down before collecting any data. The sample of 800 transactions comes from
       pools and wallets we did not use during development. It is split into two halves, and the second half stayed
       sealed until the code was final.</li>

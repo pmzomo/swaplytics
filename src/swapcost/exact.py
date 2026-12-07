@@ -23,6 +23,13 @@ Sources for the layouts:
 
 Tested on 2 December 2026 with real trades: all 94 PumpSwap trades and all 96 Orca trades in our development sample
 agreed with their amounts, and CoinGecko listed the same amounts for every one of them.
+
+The trader's limit (how much worse the price could get before the swap fails) is only used when the wallet's own
+transaction called the pool's program. A router, such as Jupiter, checks its own limit and usually passes the pool one
+that says nothing about the trader's: in the final test's sample, 151 of the 185 PumpSwap trades made through another
+program had a limit of 98% or more, or exactly the amount traded. Of the 375 that called PumpSwap directly, 276 had a
+real limit, such as 2% or 5%, and 98 had a limit of 98% or more: almost no protection. Every limit in the sample was
+kept, which shows that these fields are read correctly.
 """
 import base64
 import binascii
@@ -32,7 +39,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from functools import lru_cache
-from typing import Any
+from typing import Any, NamedTuple
 
 from solders.pubkey import Pubkey
 
@@ -55,8 +62,26 @@ TRADE = _event('TradeEvent')  # pump.fun's launch curve
 # A pump.fun curve's token account always holds this many more tokens than the "real" reserves in its record: the part
 # kept back for its move to PumpSwap. Checked on 2 December 2026 with 28 of 28 real records.
 CURVE_HELD_BACK = 206_900_000 * 10 ** 6
-PUMP_POOL = 120  # where the pool's address starts in a PumpSwap record
+PUMP_POOL = 120  # where the pool's address starts in a PumpSwap record. The trader's address follows it
 SLACK = 2        # whole units that rounding can move an amount by
+SAME = Decimal('1e-12')  # prices this close count as the same: rounding to whole units, never a trade
+
+# pump.fun's trading instructions (idl/pump.json): the first 8 bytes name one, then come two numbers. What they mean:
+#   max: (tokens wanted, most SOL to pay)          min: (SOL to spend, fewest tokens to get)
+#   sell: (tokens sold, least SOL to get)
+CURVE_LIMITS = {
+    bytes([102, 6, 61, 18, 1, 218, 235, 234]): ('buy', 'max'),
+    bytes([184, 23, 238, 97, 103, 197, 211, 61]): ('buy_v2', 'max'),
+    bytes([7, 5, 29, 196, 245, 23, 101, 80]): ('buy_v3', 'max'),
+    bytes([56, 252, 116, 8, 158, 223, 205, 95]): ('buy_exact_sol_in', 'min'),
+    bytes([194, 171, 28, 70, 104, 77, 91, 47]): ('buy_exact_quote_in_v2', 'min'),
+    bytes([225, 247, 80, 30, 213, 179, 132, 136]): ('buy_exact_quote_in_v3', 'min'),
+    bytes([51, 230, 133, 164, 1, 127, 131, 173]): ('sell', 'sell'),
+    bytes([93, 246, 130, 60, 231, 233, 64, 178]): ('sell_v2', 'sell'),
+    bytes([28, 146, 222, 119, 38, 196, 105, 213]): ('sell_v3', 'sell'),
+}
+PUMP_MAX_IN = {'buy', 'buy_v2'}                                     # PumpSwap: tokens wanted, most to pay
+PUMP_MIN_OUT = {'buy_exact_quote_in', 'buy_exact_quote_in_v2'}      # PumpSwap: amount to spend, fewest tokens
 
 
 @dataclass(frozen=True)
@@ -73,10 +98,26 @@ class Fill:
     rounding: Decimal                # the most that rounding to whole units can change the cost, as a share
     state_before: tuple[int, ...]    # the pool's numbers that set the price, before and after this swap
     state_after: tuple[int, ...]
+    # PumpSwap and pump.fun: True for buying the pool's token with its other one (usually SOL). Orca: True for paying
+    # the pool's first token. It says how the pool's numbers turn into a price for this trader (see price_ratio).
+    forward: bool = True
+    # How much worse the swap could have gone and still gone through, as a share of what was paid (a buy with a most
+    # to pay) or received. None unless the wallet called the pool's program itself, which then checked this limit.
+    room: Decimal | None = None
 
 
-def records(logs: Iterable[str]) -> Iterator[tuple[str, bytes]]:
-    """(the program that wrote it, the record), worked out from which programs were running at the time.
+@dataclass(frozen=True)
+class Trade:
+    """One trade in a pool, as its program recorded it: the pool's numbers before and after, and who traded."""
+    program: str
+    forward: bool
+    before: tuple[int, ...]
+    after: tuple[int, ...]
+    trader: str | None  # PumpSwap and pump.fun records name the trader. Orca's do not
+
+
+def _records(logs: Iterable[str]) -> Iterator[tuple[str, bytes, int]]:
+    """(the program that wrote it, the record, how deep that program was running: 1 when the transaction called it).
 
     Programs can only write lines that start with "Program log: " or "Program data: ", so they cannot fake the lines
     that show a program starting or ending.
@@ -93,11 +134,17 @@ def records(logs: Iterable[str]) -> Iterator[tuple[str, bytes]]:
                 raise NoPrice('The transaction log is not complete.')
         elif line.startswith('Program data: ') and running:
             try:
-                yield running[-1], base64.b64decode(line[14:], validate=True)
+                yield running[-1], base64.b64decode(line[14:], validate=True), len(running)
             except binascii.Error:  # a record in several parts, or not a record at all
                 continue
         elif line == 'Log truncated':
             raise NoPrice('The transaction log is not complete.')
+
+
+def records(logs: Iterable[str]) -> Iterator[tuple[str, bytes]]:
+    """(the program that wrote it, the record), worked out from which programs were running at the time."""
+    for program, raw, _depth in _records(logs):
+        yield program, raw
 
 
 class _Cursor:
@@ -113,11 +160,11 @@ class _Cursor:
     def number(self, size: int = 8, signed: bool = False) -> int:
         return int.from_bytes(self.take(size), 'little', signed=signed)
 
-    def text(self) -> None:
+    def text(self) -> str:
         size = self.number(4)
         if size > 64:
             raise NoPrice('The trade record cannot be read.')
-        self.take(size)
+        return self.take(size).decode('ascii', 'replace')
 
     @property
     def left(self) -> int:
@@ -128,42 +175,89 @@ def _whole(units: int, decimals: int) -> Decimal:
     return Decimal(units).scaleb(-decimals)
 
 
-def _pump_numbers(raw: bytes) -> tuple[bool, int, int, int, int, int, int, int, int, int, int]:
-    """(buy, amount, base, vault, virtual, first, lp_bps, lp_fee, protocol_bps, with_lp, last) from a PumpSwap record.
+def _address(raw: bytes) -> str:
+    return str(Pubkey.from_bytes(raw))
 
-    The protocol fee is read too, but only its rate is needed later."""
+
+class _Pump(NamedTuple):
+    """The parts of a PumpSwap record that we use. The protocol fee is read too, but only its rate is needed later."""
+    buy: bool
+    amount: int     # tokens bought, or tokens sold
+    limit: int      # a buy's most to pay (or, for an amount to spend, that amount); a sale's least to receive
+    base: int
+    vault: int
+    virtual: int
+    first: int
+    lp_bps: int
+    lp_fee: int
+    protocol_bps: int
+    with_lp: int
+    last: int
+    trader: str
+    minimum: int    # a buy's fewest tokens to receive
+    name: str       # the instruction that was called. Sales do not record it
+
+    @property
+    def effective(self) -> int:
+        return self.vault + self.virtual
+
+    def states(self) -> tuple[tuple[int, int], tuple[int, int]]:
+        """The pool's (tokens, quote) before and after this trade, as its price saw them."""
+        before = (self.base, self.effective)
+        if self.buy:
+            return before, (self.base - self.amount, self.effective + self.with_lp)
+        return before, (self.base + self.amount, self.effective - self.with_lp)
+
+
+def _pump_numbers(raw: bytes) -> _Pump:
     buy = raw[:8] == BUY
     c = _Cursor(raw, 16)
-    amount = c.number()            # tokens bought, or tokens sold
-    c.take(24)                     # the trader's limit and the trader's balances
+    amount, limit = c.number(), c.number()
+    c.take(16)                     # the trader's balances
     base, vault = c.number(), c.number()
     first, lp_bps, lp_fee, protocol_bps, _protocol_fee, with_lp, last = (c.number() for _ in range(7))
-    c.take(32 * 7 + 16)            # the pool and six other addresses, then the coin creator's fee rate and fee
+    c.take(32)                     # the pool
+    trader = _address(c.take(32))
+    c.take(32 * 5 + 16)            # five more addresses, then the coin creator's fee rate and fee
+    minimum, name = 0, 'sell'
     if buy:
-        c.take(1 + 8 * 5)          # volume tracking (one flag and four numbers) and the trader's minimum
-        c.text()                   # the name of the instruction
+        c.take(1 + 8 * 4)          # volume tracking: one flag and four numbers
+        minimum = c.number()
+        name = c.text()
     virtual = 0
     for size in (8, 8, 8, 8):      # cashback and buyback fees, both added after the first version
         if c.left:
             c.take(size)
     if c.left:
         virtual = c.number(16, signed=True)
-    return buy, amount, base, vault, virtual, first, lp_bps, lp_fee, protocol_bps, with_lp, last
+    return _Pump(buy, amount, limit, base, vault, virtual, first, lp_bps, lp_fee, protocol_bps, with_lp, last, trader,
+                 minimum, name)
 
 
-def _pump(raw: bytes, held: dict[str, int], paid: str, received: str, decimals: dict[str, int]) -> Fill:
-    buy, amount, base, vault, virtual, first, lp_bps, lp_fee, protocol_bps, with_lp, last = _pump_numbers(raw)
-    base_mint, quote_mint = (received, paid) if buy else (paid, received)
-    effective = vault + virtual
-    if held != {base_mint: base, quote_mint: vault} or base <= 0 or effective <= 0 or amount <= 0:
+def _share_left(limit: int, actual: int, most: bool) -> Decimal | None:
+    """How much worse an amount could have been before the limit stopped the swap, as a share of the actual amount.
+
+    `most`: the limit is the most the trader would pay. Otherwise it is the least they would receive. A limit that was
+    not kept means the record was not read the way we think, so there is no answer."""
+    if actual <= 0 or limit < 0:
+        return None
+    room = Decimal(limit) / actual - 1 if most else 1 - Decimal(limit) / actual
+    return room if room >= 0 else None
+
+
+def _pump(r: _Pump, held: dict[str, int], paid: str, received: str, decimals: dict[str, int], direct: bool) -> Fill:
+    base_mint, quote_mint = (received, paid) if r.buy else (paid, received)
+    base, effective, amount = r.base, r.effective, r.amount
+    if held != {base_mint: base, quote_mint: r.vault} or base <= 0 or effective <= 0 or amount <= 0:
         raise NoPrice('The trade record does not match the pool\'s balances.')
-    if buy:
+    room = None
+    if r.buy:
         # Which field holds the total paid depends on the instruction, so find it from the pool fee.
-        cost_quote = with_lp - lp_fee
-        if cost_quote not in (first, last) or cost_quote <= 0:
+        cost_quote = r.with_lp - r.lp_fee
+        if cost_quote not in (r.first, r.last) or cost_quote <= 0:
             raise NoPrice('The trade record\'s amounts cannot be used.')
-        total = last if first == cost_quote else first
-        if not total >= with_lp >= cost_quote:
+        total = r.last if r.first == cost_quote else r.first
+        if not total >= r.with_lp >= cost_quote:
             raise NoPrice('The trade record\'s amounts cannot be used.')
 
         def worked_out(quote: int) -> int:
@@ -171,12 +265,15 @@ def _pump(raw: bytes, held: dict[str, int], paid: str, received: str, decimals: 
         if not worked_out(cost_quote - SLACK) - 1 <= amount <= worked_out(cost_quote + SLACK) + 1:
             raise NoPrice('The trade record does not agree with the amounts traded.')
         units = (total, cost_quote, amount, amount)
-        listed = (with_lp, amount)
-        price, after = Decimal(base) / effective, Decimal(base - amount) / (effective + with_lp)
-        state_after = (base - amount, effective + with_lp)
+        listed = (r.with_lp, amount)
+        price, after = Decimal(base) / effective, Decimal(base - amount) / (effective + r.with_lp)
+        if direct and r.name in PUMP_MAX_IN:
+            room = _share_left(r.limit, total, most=True)
+        elif direct and r.name in PUMP_MIN_OUT:
+            room = _share_left(r.minimum, amount, most=False)
     else:
-        gross, out = first, last
-        if with_lp != gross - lp_fee or not 0 < out <= with_lp:
+        gross, out = r.first, r.last
+        if r.with_lp != gross - r.lp_fee or not 0 < out <= r.with_lp:
             raise NoPrice('The trade record\'s amounts cannot be used.')
 
         def worked_out(tokens: int) -> int:
@@ -185,11 +282,14 @@ def _pump(raw: bytes, held: dict[str, int], paid: str, received: str, decimals: 
             raise NoPrice('The trade record does not agree with the amounts traded.')
         units = (amount, amount, gross, out)
         listed = (amount, out)
-        price, after = Decimal(effective) / base, Decimal(effective - with_lp) / (base + amount)
-        state_after = (base + amount, effective - with_lp)
-    if not 0 <= lp_bps <= 10_000 or not 0 <= protocol_bps <= 10_000:
+        price, after = Decimal(effective) / base, Decimal(effective - r.with_lp) / (base + amount)
+        if direct:
+            room = _share_left(r.limit, out, most=False)
+    if not 0 <= r.lp_bps <= 10_000 or not 0 <= r.protocol_bps <= 10_000:
         raise NoPrice('The trade record\'s fees cannot be used.')
-    return _fill('PumpSwap', price, after, units, listed, paid, received, decimals, (base, effective), state_after)
+    before_state, after_state = r.states()
+    return _fill('PumpSwap', price, after, units, listed, paid, received, decimals, before_state, after_state,
+                 forward=r.buy, room=room)
 
 
 @lru_cache(maxsize=4096)
@@ -203,7 +303,8 @@ def _curve_numbers(raw: bytes) -> dict[str, Any]:
     missing, and fields after the last one we know are allowed."""
     c = _Cursor(raw, 8)
     found: dict[str, Any] = {'mint': c.take(32), 'sol': c.number(), 'tokens': c.number(), 'buy': c.number(1)}
-    c.take(32 + 8)  # user, timestamp
+    found['trader'] = _address(c.take(32))
+    c.take(8)  # timestamp
     for name in ('vsol', 'vtok', 'rsol', 'rtok'):
         found[name] = c.number()
     c.take(32)  # fee recipient
@@ -211,7 +312,7 @@ def _curve_numbers(raw: bytes) -> dict[str, Any]:
     c.take(32)  # creator
     found['creator_bps'], found['creator_fee'] = c.number(), c.number()
     c.take(1 + 8 * 4)  # volume tracking
-    c.text()  # the instruction's name
+    found['name'] = c.text()  # the instruction's name
 
     def later(size: int) -> int:
         return c.number(size) if c.left else 0
@@ -230,7 +331,43 @@ def _curve_numbers(raw: bytes) -> dict[str, Any]:
     return found
 
 
-def _curve(raw: bytes, after: dict[str, int], paid: str, received: str, decimals: dict[str, int]) -> Fill:
+def _curve_states(n: dict[str, Any]) -> tuple[tuple[int, int], tuple[int, int]]:
+    """The curve's virtual (tokens, SOL) before and after the trade. The record gives them after it."""
+    sol, tokens, sol_after, tokens_after = n['sol'], n['tokens'], n['vsol'], n['vtok']
+    if n['buy']:
+        return (tokens_after + tokens, sol_after - sol), (tokens_after, sol_after)
+    return (tokens_after - tokens, sol_after + sol), (tokens_after, sol_after)
+
+
+ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+
+
+def base58(text: str) -> bytes:
+    """Solana's text form of bytes, turned back into bytes."""
+    if not isinstance(text, str) or len(text) > 2000 or any(c not in ALPHABET for c in text):
+        raise NoPrice('An instruction cannot be read.')
+    number = 0
+    for character in text:
+        number = number * 58 + ALPHABET.index(character)
+    body = number.to_bytes((number.bit_length() + 7) // 8, 'big') if number else b''
+    return bytes(len(text) - len(text.lstrip('1'))) + body
+
+
+def _curve_limit(tx: dict[str, Any]) -> tuple[str, str, int, int] | None:
+    """The one pump.fun trading instruction that the transaction itself called: (name, kind, first, second)."""
+    found = []
+    for item in tx['transaction']['message']['instructions']:
+        if item.get('programId') != PUMPFUN or not isinstance(item.get('data'), str):
+            continue
+        data = base58(item['data'])
+        if data[:8] in CURVE_LIMITS and len(data) >= 24:
+            name, kind = CURVE_LIMITS[data[:8]]
+            found.append((name, kind, int.from_bytes(data[8:16], 'little'), int.from_bytes(data[16:24], 'little')))
+    return found[0] if len(found) == 1 else None
+
+
+def _curve(raw: bytes, after: dict[str, int], paid: str, received: str, decimals: dict[str, int],
+           limit: tuple[str, str, int, int] | None) -> Fill:
     n = _curve_numbers(raw)
     mint = str(Pubkey.from_bytes(n['mint']))
     if n['quote'] not in (bytes(32), bytes(Pubkey.from_string(WSOL))):
@@ -240,11 +377,8 @@ def _curve(raw: bytes, after: dict[str, int], paid: str, received: str, decimals
     buy = n['buy']
     if buy > 1 or (paid, received) != ((WSOL, mint) if buy else (mint, WSOL)):
         raise NoPrice('The trade record is for a swap in the other direction.')
-    sol, tokens, sol_after, tokens_after = n['sol'], n['tokens'], n['vsol'], n['vtok']
-    if buy:
-        sol_before, tokens_before = sol_after - sol, tokens_after + tokens
-    else:
-        sol_before, tokens_before = sol_after + sol, tokens_after - tokens
+    sol, tokens = n['sol'], n['tokens']
+    (tokens_before, sol_before), (tokens_after, sol_after) = _curve_states(n)
     if min(sol, tokens, sol_before, tokens_before, sol_after, tokens_after) <= 0:
         raise NoPrice('The trade record\'s amounts cannot be used.')
     if after.get(mint) != n['rtok'] + CURVE_HELD_BACK:
@@ -264,8 +398,17 @@ def _curve(raw: bytes, after: dict[str, int], paid: str, received: str, decimals
             raise NoPrice('The trade record\'s amounts cannot be used.')
         units, listed = (tokens, tokens, sol, sol - fees), (tokens, sol)
         price, later_price = Decimal(sol_before) / tokens_before, Decimal(sol_after) / tokens_after
+    room = None
+    if limit is not None and limit[0] == n['name']:  # the instruction must be the one this record came from
+        _name, kind, first, second = limit
+        if kind == 'max' and buy and first == tokens:
+            room = _share_left(second, sol + fees, most=True)
+        elif kind == 'min' and buy and first == sol + fees:
+            room = _share_left(second, tokens, most=False)
+        elif kind == 'sell' and not buy and first == tokens:
+            room = _share_left(second, sol - fees, most=False)
     return _fill('pump.fun', price, later_price, units, listed, paid, received, decimals,
-                 (tokens_before, sol_before), (tokens_after, sol_after))
+                 (tokens_before, sol_before), (tokens_after, sol_after), forward=bool(buy), room=room)
 
 
 def _orca(raw: bytes, paid: str, received: str, decimals: dict[str, int]) -> Fill:
@@ -289,12 +432,13 @@ def _orca(raw: bytes, paid: str, received: str, decimals: dict[str, int]) -> Fil
     if not after * traded - SLACK <= got <= before * traded + SLACK:
         raise NoPrice('The trade record does not agree with the amounts traded.')
     return _fill('Orca', before, after, (given, traded, got, got), (given, got), paid, received, decimals,
-                 (before_root,), (after_root,))
+                 (before_root,), (after_root,), forward=direction == 1)
 
 
 def _fill(program: str, price: Decimal, after: Decimal, units: tuple[int, int, int, int],
           listed: tuple[int, int], paid: str, received: str, decimals: dict[str, int],
-          state_before: tuple[int, ...], state_after: tuple[int, ...]) -> Fill:
+          state_before: tuple[int, ...], state_after: tuple[int, ...], *, forward: bool,
+          room: Decimal | None = None) -> Fill:
     """Turn smallest units into whole tokens."""
     given, traded, gross, out = units
     scale = decimals[paid] - decimals[received]
@@ -302,27 +446,55 @@ def _fill(program: str, price: Decimal, after: Decimal, units: tuple[int, int, i
                 _whole(given, decimals[paid]), _whole(traded, decimals[paid]),
                 _whole(gross, decimals[received]), _whole(out, decimals[received]),
                 (_whole(listed[0], decimals[paid]), _whole(listed[1], decimals[received])),
-                Decimal(SLACK) / traded + Decimal(SLACK) / gross, state_before, state_after)
+                Decimal(SLACK) / traded + Decimal(SLACK) / gross, state_before, state_after, forward, room)
+
+
+def trades_in(tx: dict[str, Any], pool: str) -> list[Trade]:
+    """Every trade this transaction made in `pool`, in order, as the pool's programs recorded them."""
+    meta = tx.get('meta') or {}
+    if meta.get('err') is not None:
+        return []  # a failed transaction changes nothing
+    logs = meta.get('logMessages')
+    if logs is None:
+        raise NoPrice('The transaction log is missing.')
+    address = bytes(Pubkey.from_string(pool))
+    found = []
+    for program, raw, _depth in _records(logs):
+        if program == PUMPSWAP and raw[:8] in (BUY, SELL) and raw[PUMP_POOL:PUMP_POOL + 32] == address:
+            r = _pump_numbers(raw)
+            found.append(Trade('PumpSwap', r.buy, *r.states(), r.trader))
+        elif program == ORCA and raw[:8] == TRADED and raw[8:40] == address:
+            c = _Cursor(raw, 40)
+            direction = c.number(1)
+            found.append(Trade('Orca', direction == 1, (c.number(16),), (c.number(16),), None))
+        elif program == PUMPFUN and raw[:8] == TRADE and len(raw) >= 40 and curve_address(raw[8:40]) == address:
+            n = _curve_numbers(raw)
+            found.append(Trade('pump.fun', n['buy'] == 1, *_curve_states(n), n['trader']))
+    return found
+
+
+def price_ratio(program: str, forward: bool, a: tuple[int, ...], b: tuple[int, ...]) -> Decimal:
+    """The price at pool state `a` divided by the price at state `b`, for a trader going `forward`.
+
+    The price is what the trader gets for each token paid, so above 1 means `a` was better for them. PumpSwap and
+    pump.fun states are (tokens, quote); Orca's is the square root of its price, of the second token in the first."""
+    with localcontext() as context:
+        context.prec = PRECISION
+        orca = (Decimal(a[0]) / b[0]) ** 2 if program == 'Orca' else None
+        ratio = orca if orca is not None else (Decimal(a[0]) * b[1]) / (Decimal(a[1]) * b[0])
+        return ratio if forward else 1 / ratio
 
 
 def state_after(tx: dict[str, Any], pool: str) -> tuple[int, ...] | None:
     """The pool's numbers just after the last trade this transaction made in it, or None if it made none.
 
-    Used by the final test, to check one transaction's "before" against the previous transaction's "after".
+    Used by the final test, to check one transaction's "before" against the previous transaction's "after". A
+    transaction without a log counts as making no trade here, as it always has for that test.
     """
-    address = bytes(Pubkey.from_string(pool))
-    last = None
-    for program, raw in records((tx.get('meta') or {}).get('logMessages') or []):
-        if program == PUMPSWAP and raw[:8] in (BUY, SELL) and raw[PUMP_POOL:PUMP_POOL + 32] == address:
-            buy, amount, base, vault, virtual, *_, with_lp, _last = _pump_numbers(raw)
-            effective = vault + virtual
-            last = (base - amount, effective + with_lp) if buy else (base + amount, effective - with_lp)
-        elif program == ORCA and raw[:8] == TRADED and raw[8:40] == address:
-            last = (_Cursor(raw, 57).number(16),)
-        elif program == PUMPFUN and raw[:8] == TRADE and curve_address(raw[8:40]) == address:
-            numbers = _curve_numbers(raw)
-            last = (numbers['vtok'], numbers['vsol'])
-    return last
+    if (tx.get('meta') or {}).get('logMessages') is None:
+        return None
+    found = trades_in(tx, pool)
+    return found[-1].after if found else None
 
 
 def read_fill(tx: dict[str, Any], pool: str, paid: str, received: str) -> Fill:
@@ -332,11 +504,11 @@ def read_fill(tx: dict[str, Any], pool: str, paid: str, received: str) -> Fill:
         raise NoPrice('The transaction log is missing.')
     address = bytes(Pubkey.from_string(pool))
     found = []
-    for program, raw in records(meta['logMessages']):
+    for program, raw, depth in _records(meta['logMessages']):
         pump = program == PUMPSWAP and raw[:8] in (BUY, SELL) and raw[PUMP_POOL:PUMP_POOL + 32] == address
         curve = program == PUMPFUN and raw[:8] == TRADE and len(raw) >= 40 and curve_address(raw[8:40]) == address
         if pump or curve or (program == ORCA and raw[:8] == TRADED and raw[8:40] == address):
-            found.append((program, raw))
+            found.append((program, raw, depth))
     if len(found) != 1:
         raise NoPrice('There is not exactly one trade record for this pool.')
     decimals: dict[str, int] = {WSOL: 9}  # a pump.fun curve holds plain SOL, so SOL may have no token account here
@@ -351,13 +523,15 @@ def read_fill(tx: dict[str, Any], pool: str, paid: str, received: str) -> Fill:
                 balances[row['mint']] = int(row['uiTokenAmount']['amount'])
     if paid == received or paid not in decimals or received not in decimals:
         raise NoPrice('The transaction does not show both tokens.')
-    program, raw = found[0]
+    program, raw, depth = found[0]
+    direct = depth == 1  # the wallet's transaction called the pool's program itself, so that program checked its limit
     with localcontext() as context:
         context.prec = PRECISION
         if program == PUMPSWAP:
-            return _pump(raw, held, paid, received, decimals)
+            return _pump(_pump_numbers(raw), held, paid, received, decimals, direct)
         if program == PUMPFUN:
-            return _curve(raw, after, paid, received, decimals)
+            limit = _curve_limit(tx) if direct and 'transaction' in tx else None
+            return _curve(raw, after, paid, received, decimals, limit)
         return _orca(raw, paid, received, decimals)
 
 

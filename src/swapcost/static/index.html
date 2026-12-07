@@ -20,7 +20,7 @@
   <section id="start">
     <div class="intro">
       <h1>What did your swaps really cost?</h1>
-      <p class="lead">Your wallet shows the network fee. It does not show the trading fees, or how much your swap moved the price. Paste a Solana wallet address to see them, worked out from each swap's own record.</p>
+      <p class="lead">Your wallet shows the network fee. It does not show the trading fees, how much your swap moved the price, or how much the price moved before it. Paste a Solana wallet address to see each one, worked out from the swap's own record, and what to do next time.</p>
     </div>
     <div id="alert" class="alert" role="alert" hidden></div>
     <noscript><div class="alert">This page needs JavaScript to run.</div></noscript>
@@ -46,8 +46,10 @@
     <progress id="bar" max="1"></progress>
     <ol class="steps" id="steps">
       <li data-step="trades">Finding the wallet's swaps with CoinGecko</li>
-      <li data-step="transactions">Reading each swap on Solana <span id="count"></span></li>
+      <li data-step="transactions">Reading each swap on Solana <span class="count"></span></li>
       <li data-step="dollars">Adding dollar values from CoinGecko</li>
+      <li data-step="movement">Checking the seconds before your largest swaps <span class="count"></span></li>
+      <li data-step="pools">Comparing pools with CoinGecko</li>
     </ol>
     <p class="hint">Swaps older than a day take longer: Solana's free public server gives about one old transaction a
       second. Keep this page open, or the report stops.</p>
@@ -61,10 +63,17 @@
       <p class="muted" id="total-sub"></p>
       <div class="bar" id="total-bar" role="img"></div>
       <ul class="lines" id="parts"></ul>
+      <h3>Not in the total: the price before your swaps</h3>
+      <div id="moves"></div>
       <h3>Also paid</h3>
       <ul class="lines" id="extras"></ul>
       <div class="notes" id="notes"></div>
-      <p class="source">Powered by <a href="https://www.coingecko.com/en/api?utm_source=swaplytics&amp;utm_medium=referral" rel="noopener">CoinGecko API</a>: swaps, dollar values and the price check. Exact pool prices and amounts from Solana.</p>
+      <p class="source">Powered by <a href="https://www.coingecko.com/en/api?utm_source=swaplytics&amp;utm_medium=referral" rel="noopener">CoinGecko API</a>: swaps, dollar values, pools and the price check. Exact pool prices and amounts from Solana.</p>
+    </div>
+    <div class="card" id="next-card">
+      <h2>What to do next</h2>
+      <ol class="next" id="next"></ol>
+      <p class="source">Each step comes from your own swaps. Open a swap's "How this was worked out" to see the numbers behind it. This is not financial advice.</p>
     </div>
     <div class="card">
       <div class="list-top">

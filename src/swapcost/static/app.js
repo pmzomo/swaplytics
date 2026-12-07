@@ -4,8 +4,8 @@ import { amount, cell, dollars, dollarsAtLeast, fixed, percent, placesFor, price
 const SOL = 'So11111111111111111111111111111111111111112';
 const PARTS = [
   ['fees', 'Trading fees', 'What the pools charged'],
-  ['impact', 'Price impact', 'How much your own swaps moved the price'],
-  ['other', 'Other costs', 'Taken on the way to or from the pools, such as an app\'s fee'],
+  ['impact', 'Price impact', 'The slippage your own swaps caused: a bigger swap moves the price more'],
+  ['other', 'App and other fees', 'Taken on the way to or from the pools, such as a trading app\'s fee'],
 ];
 const EXTRAS = [ // name, title, explanation, and the words used inside a sentence
   ['network_fee', 'Network fees', 'Paid to Solana for each transaction', 'network fee'],
@@ -15,8 +15,11 @@ const EXTRAS = [ // name, title, explanation, and the words used inside a senten
   ['sent_apart', 'SOL sent to other accounts', 'Often an app\'s fee, but it could be a payment',
     'SOL sent to other accounts'],
 ];
-const STEPS = ['trades', 'transactions', 'dollars'];
+const STEPS = ['trades', 'transactions', 'dollars', 'movement', 'pools'];
 const PERIODS = { 1: 'the last 24 hours', 7: 'the last 7 days', 30: 'the last 30 days' };
+const SOURCES = { // where a number comes from: shown as a small label, then a sentence
+  exact: 'Exact', gecko: 'CoinGecko', guess: 'Assumption',
+};
 const $ = (selector) => document.querySelector(selector);
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 let report = null;
@@ -44,6 +47,10 @@ function link(tx, text) {
     rel: 'noopener noreferrer' }, text);
 }
 
+// "about $1.20" when there is a dollar value, or nothing.
+const about = (usd) => (usd !== null && usd !== undefined && Number(usd) !== 0 ? ` (about ${dollarsAtLeast(usd, true)})` : '');
+const big = (share) => Number(share) >= 98;  // a limit this wide is almost no limit at all
+
 // One whole split into parts: a thin bar, always beside the figures that name its parts.
 function bar(values, label, id) {
   const numbers = PARTS.map(([name]) => Math.max(Number(values?.[name] || 0), 0));
@@ -59,6 +66,75 @@ function bar(values, label, id) {
     node.append(part);
   });
   return node;
+}
+
+// ------------------------------------------------------------------------------------- what to do next
+// Each kind of advice as words: a title, one sentence for one swap, one for the whole report, and where it comes from.
+const ADVICE = {
+  size: {
+    title: 'Trade less at once in small pools',
+    one: (a, row) => `Your swap moved the price ${percent(a.share)} on its own${about(a.usd)}. In that pool, swaps under `
+      + `about ${a.keep_under_usd ? dollars(a.keep_under_usd) : `${amount(a.keep_under)} ${token(row.paid.mint)}`} `
+      + 'would have moved it less than 1%.',
+    all: (g) => `On ${plural(g.count, 'swap', 'swaps')}, your own trade moved the price 1% or more${about(g.usd)}. `
+      + 'Trading less at once in a small pool, or using a deeper one, costs less.',
+    source: ['exact', 'From the pool\'s own record: how much your swap moved its price. The amount assumes the pool '
+      + 'was the same size.'],
+  },
+  pool: {
+    title: 'Use a deeper pool',
+    one: (a) => `This token also trades on ${a.pool.dex} in a pool with ${a.times ? `about ${amount(a.times)} times `
+      + 'as much money' : 'more money'} (${dollars(a.pool.liquidity)} today). The same swap there would move its `
+      + 'price less.',
+    all: (g) => `For ${plural(g.count, 'swap', 'swaps')}, CoinGecko lists a deeper pool for the same two tokens today. `
+      + 'Open the swap to see which.',
+    source: ['gecko', 'CoinGecko\'s list of pools for this token, today. Pool sizes change, so check before you trade.'],
+  },
+  limit: {
+    title: 'Set a tighter price limit (slippage)',
+    one: (a) => (big(a.share) ? 'Your swap had almost no price limit: it would have gone through at nearly any price. '
+      : `Your swap would still have gone through at a price ${percent(a.share)} worse. `)
+      + 'Bots look for swaps like this. Most swaps work with a limit of 1% to 3%, though a swap may fail when the price '
+      + 'jumps.',
+    all: (g) => `${plural(g.count, 'swap', 'swaps')} had a price limit of 10% or more`
+      + `${big(g.share) ? ', and some had almost none' : `, up to ${percent(g.share)}`}. Bots look for wide limits. `
+      + 'Most swaps work with 1% to 3%.',
+    source: ['exact', 'Your swap\'s own limit, which the pool\'s program checked. We only show it when your wallet called '
+      + 'the pool directly. When an app goes through a router, the router checks its own limit, which we cannot see.'],
+  },
+  block: {
+    title: 'Watch for trades just before yours',
+    one: (a) => `${plural(a.others || 1, 'other trade', 'other trades')} landed just before yours, in the same block, `
+      + `and pushed the price ${percent(a.share)} against you${about(a.usd)}. A tighter price limit caps how much this `
+      + 'can cost.',
+    all: (g) => `On ${plural(g.count, 'swap', 'swaps')}, other trades in the same block pushed the price against you `
+      + `just before your swap${about(g.usd)}. A tighter price limit caps this.`,
+    source: ['exact', 'The pool\'s own trade records in that block, in the order Solana ran them. Bots sometimes do this '
+      + 'on purpose, but traders do it by chance too, so we say what happened, not why.'],
+  },
+  moving: {
+    title: 'The price was moving fast',
+    one: (a) => `The price moved ${percent(a.share)} against you in the ${a.seconds ? plural(a.seconds, 'second', 'seconds')
+      : 'moments'} before your swap${about(a.usd)}, while ${plural(a.others, 'other transaction', 'other transactions')} `
+      + 'used the pool. The price your app showed may have been out of date. A tighter price limit makes such a swap '
+      + 'fail instead.',
+    all: (g) => `On ${plural(g.count, 'swap', 'swaps')}, the price moved 2% or more against you in the seconds before `
+      + `your swap landed${about(g.usd)}. The price an app shows can be seconds old.`,
+    source: ['guess', 'The pool\'s own trade records (exact). We assume you saw the price about 10 seconds before your '
+      + 'swap: most wallet apps refresh it every few seconds.'],
+  },
+  app: {
+    title: 'Check your trading app\'s fee',
+    one: (a) => `About ${percent(a.share)} of this swap${about(a.usd)} went to something other than the pool, most likely `
+      + 'your trading app. Some apps charge less, or nothing.',
+    all: (g) => `About ${percent(g.share)} of a swap went to something other than the pool on `
+      + `${plural(g.count, 'swap', 'swaps')}${about(g.usd)}: usually a trading app's fee. Some apps charge less.`,
+    source: ['exact', 'Solana\'s balances: what left your wallet but did not reach the pool.'],
+  },
+};
+
+function sourceLine([kind, text]) {
+  return el('p', { class: 'from' }, el('span', { class: `chip ${kind}` }, SOURCES[kind]), ' ', text);
 }
 
 // ------------------------------------------------------------------------------------- starting a report
@@ -104,9 +180,10 @@ function progress({ step, done, total }) {
   document.querySelectorAll('#steps li').forEach((item, i) => {
     item.toggleAttribute('aria-current', i === index);
     item.classList.toggle('done', i < index);
+    const count = item.querySelector('.count');
+    if (count) count.textContent = i === index && total ? `(${done} of ${total})` : '';
   });
-  $('#count').textContent = step === 'transactions' && total ? `(${done} of ${total})` : '';
-  if (step === 'transactions' && total) $('#bar').value = done / total;
+  if (['transactions', 'movement'].includes(step) && total) $('#bar').value = done / total;
   else $('#bar').removeAttribute('value');
 }
 
@@ -176,6 +253,7 @@ function render(data) {
   parts.push(el('li', { class: 'total' }, el('span'), el('span', {}, 'Total hidden costs'),
     el('span', { class: 'num' }, usd ? dollars(usd.total) : '-'), el('span')));
   $('#parts').replaceChildren(...parts);
+  $('#moves').replaceChildren(...moves(summary.movement));
   const extras = summary.extras_usd || {};
   $('#extras').replaceChildren(...EXTRAS
     .filter(([name]) => name === 'network_fee' || Number(extras[name] || 0) > 0)
@@ -187,18 +265,51 @@ function render(data) {
     + (summary.skipped ? ' The rest are listed below, with the reason.' : ''))];
   if (summary.fast) {
     notes.push(el('p', { class: 'note warn' }, el('span', { class: 'mark', 'aria-hidden': 'true' }, '!'),
-      `The price was moving fast just before ${plural(summary.fast, 'swap', 'swaps')}. `
-      + 'A change before a swap is not part of its cost, so these swaps may have cost more than shown.'));
+      `CoinGecko's last price was more than 2% from the pool's price just before ${plural(summary.fast, 'swap', 'swaps')}. `
+      + 'The price was moving fast, and a change before a swap is not part of its cost.'));
   }
   if (summary.not_valued) {
     notes.push(el('p', { class: 'note' }, `${plural(summary.not_valued, 'measured swap has', 'measured swaps have')} `
       + 'no dollar value, because no pool on the way used SOL or a dollar stablecoin. They are not in the dollar totals.'));
   }
   $('#notes').replaceChildren(...notes);
+  renderNext(summary.advice || []);
   renderSwaps();
   renderSkipped();
   show('result');
   $('#total').focus();
+}
+
+// The summary of market movement, in plain words. It is never added to the cost.
+function moves(movement) {
+  if (!movement || !movement.checked) {
+    return [el('p', { class: 'muted small' }, 'We could not check the seconds before these swaps.')];
+  }
+  const lines = [`We checked the 10 seconds before your ${plural(movement.checked, 'largest swap', 'largest swaps')}.`];
+  if (movement.big) {
+    lines.push(`On ${movement.big}, the price moved 2% or more against you before your swap landed`
+      + `${about(movement.against)}.`);
+  } else {
+    lines.push('None moved 2% or more against you.');
+  }
+  if (movement.pushed) {
+    lines.push(`On ${movement.pushed}, other trades in the same block pushed the price against you just before your `
+      + `swap${about(movement.pushed_usd)}.`);
+  }
+  return [el('p', { class: 'small' }, lines.join(' ')),
+    el('p', { class: 'muted small' }, 'This is how much worse (or better) the price was than a few seconds earlier, '
+      + 'because of other people\'s trades. It is not a fee, so it is not in the total above.')];
+}
+
+function renderNext(groups) {
+  $('#next-card').hidden = !report.summary.measured;
+  const items = groups.map((g) => {
+    const words = ADVICE[g.kind];
+    return el('li', {}, el('strong', {}, words.title), el('p', {}, words.all(g)),
+      el('a', { href: `#tx-${g.tx}`, class: 'small', 'data-open': g.tx }, 'See the swap'));
+  });
+  $('#next').replaceChildren(...(items.length ? items : [el('li', { class: 'calm' }, el('strong', {}, 'Nothing stands out'),
+    el('p', {}, 'Your swaps cost about what these pools charge. Keep your price limit (slippage) between 1% and 3%.'))]));
 }
 
 function renderSwaps() {
@@ -212,12 +323,27 @@ function renderSwaps() {
     : [el('li', { class: 'swap muted' }, 'No swaps could be measured in this period.')]));
 }
 
+function tags(row) {
+  const kinds = new Set(row.advice.map((a) => a.kind));
+  const found = [];
+  if (kinds.has('block')) found.push(['Pushed in the same block', 'bad']);
+  if (kinds.has('moving')) found.push(['Price moving fast', 'warn']);
+  else if (row.check.fast) found.push(['Price moving fast', 'warn']);
+  if (kinds.has('size')) found.push(['Big for this pool', 'warn']);
+  if (kinds.has('limit')) {
+    const room = row.advice.find((a) => a.kind === 'limit').share;
+    found.push([big(room) ? 'No real price limit' : `Price limit ${percent(room)}`, 'warn']);
+  }
+  if (kinds.has('app')) found.push(['App fee', 'plain']);
+  return found.map(([text, kind]) => el('span', { class: `tag ${kind}` }, text));
+}
+
 function swapRow(row) {
   const services = [...new Set(row.pools.map((p) => p.service))].join(' and ');
   const title = `${amount(row.paid.amount)} ${token(row.paid.mint)} → ${amount(row.received.amount)} ${token(row.received.mint)}`;
-  return el('li', { class: 'swap' },
+  return el('li', { class: 'swap', id: `tx-${row.tx}` },
     el('div', { class: 'swap-top' },
-      el('div', {}, el('strong', {}, title), row.check.fast && el('span', { class: 'tag' }, 'Price moving fast'),
+      el('div', {}, el('strong', {}, title), tags(row),
         el('div', { class: 'hint' }, `${when(row.time)} · ${services}`)),
       el('div', { class: 'cost' },
         el('strong', { class: 'num' }, row.usd ? dollarsAtLeast(row.usd.total, Number(row.cost.total) > 0)
@@ -230,12 +356,14 @@ function swapRow(row) {
 function working(row) {
   const got = token(row.received.mint);
   const places = placesFor(row.expected, 8);
-  const lines = row.pools.map((pool) => el('p', {}, `Just before your swap, the ${pool.service} pool's own record `
-    + `gives its price as ${price(pool.price, token(pool.paid), token(pool.received))}.`));
-  lines.push(el('p', {}, `At ${row.pools.length > 1 ? 'those prices' : 'that price'}, with no costs, the `
+  const cost = [el('h4', {}, 'The cost')];
+  cost.push(...row.pools.map((pool) => el('p', {}, `Just before your swap, the ${pool.service} pool's own record `
+    + `gives its price as ${price(pool.price, token(pool.paid), token(pool.received))}.`
+    + (pool.liquidity ? ` CoinGecko lists ${dollars(pool.liquidity)} in this pool today.` : ''))));
+  cost.push(el('p', {}, `At ${row.pools.length > 1 ? 'those prices' : 'that price'}, with no costs, the `
     + `${amount(row.paid.amount)} ${token(row.paid.mint)} you paid was worth ${fixed(row.expected, places)} ${got}. `
     + `You received ${fixed(row.received.amount, places)} ${got}. The difference is the cost:`));
-  lines.push(el('ul', { class: 'lines' },
+  cost.push(el('ul', { class: 'lines' },
     ...PARTS.map(([name, title]) => el('li', {},
       el('span', { class: `key ${name}`, 'aria-hidden': 'true' }), el('span', {}, title),
       el('span', { class: 'num' }, `${fixed(row.cost[name], places)} ${got}`),
@@ -245,21 +373,81 @@ function working(row) {
       el('span', { class: 'num' }, `${fixed(row.cost.total, places)} ${got}`),
       el('span', { class: 'share num' }, row.usd ? dollarsAtLeast(row.usd.total, Number(row.cost.total) > 0)
         : percent(row.share.total)))));
+  cost.push(sourceLine(['exact', 'The pool\'s own record of your trade, and your wallet\'s balances on Solana.']));
   const extras = EXTRAS.filter(([name]) => Number(row.extras[name]) > 0)
     .map(([name, , , words]) => `${words} ${amount(row.extras[name])} SOL`
       + (row.usd ? ` (${dollarsAtLeast(row.usd[name], true)})` : ''));
-  if (extras.length) lines.push(el('p', {}, `Also paid in this transaction: ${extras.join('; ')}.`));
+  if (extras.length) cost.push(el('p', {}, `Also paid in this transaction: ${extras.join('; ')}.`));
+  if (row.usd) {
+    cost.push(sourceLine(['gecko', 'Dollar values use CoinGecko\'s hourly SOL or stablecoin price nearest your swap, so '
+      + 'they can be off by as much as SOL moved within that hour.']));
+  }
+  return el('div', { class: 'working' }, el('section', {}, ...cost), before(row), protection(row), next(row),
+    el('p', {}, link(row.tx, 'See this transaction on Solana Explorer')));
+}
+
+// The seconds before the swap: market movement, and trades in the same block.
+function before(row) {
+  const m = row.movement || {};
+  const lines = [el('h4', {}, 'Before your swap')];
+  if (m.reason) {
+    lines.push(el('p', { class: 'muted' }, m.message));
+  } else {
+    const share = Number(m.share);
+    const direction = share > 0 ? 'worse' : 'better';
+    lines.push(el('p', {}, share === 0
+      ? `The price was the same as ${m.seconds ? plural(m.seconds, 'second', 'seconds') : 'a few seconds'} before your `
+        + `swap: nobody traded in the pool in between.`
+      : `The price was ${percent(String(Math.abs(share)))} ${direction} for you than ${m.seconds
+        ? plural(m.seconds, 'second', 'seconds') : 'a few seconds'} earlier${about(share > 0 ? m.usd : null)}, after `
+        + `${plural(m.others, 'other transaction', 'other transactions')} in the pool.`));
+    if (m.pushed === null) {
+      lines.push(el('p', { class: 'muted' }, `${plural(m.same_block, 'transaction', 'transactions')} came just before `
+        + 'yours in the same block. There were too many to read them all.'));
+    } else if (Number(m.pushed) > 0) {
+      lines.push(el('p', {}, `In the same block, just before yours, ${m.traders
+        ? plural(m.traders, 'other trader', 'other traders') : 'other trades'} pushed the price `
+        + `${percent(m.pushed)} against you${about(m.pushed_usd)}. `,
+      ...m.pushers.flatMap((who, i) => [i ? ', ' : '', el('a', { href: `https://explorer.solana.com/address/${encodeURIComponent(who)}`,
+        target: '_blank', rel: 'noopener noreferrer' }, short(who))]), m.traders > m.pushers.length
+        ? ` and ${m.traders - m.pushers.length} more` : ''));
+    } else if (m.same_block) {
+      lines.push(el('p', {}, `${plural(m.same_block, 'transaction', 'transactions')} came just before yours in the same `
+        + 'block, but none pushed the price against you.'));
+    }
+    lines.push(sourceLine(['guess', 'From the pool\'s own trade records, in the order Solana ran them. We assume you saw '
+      + 'the price about 10 seconds before your swap. This is not part of the cost above.']),
+    el('p', {}, link(m.reference, 'See the earlier trade')));
+  }
   if (row.check.gap !== null) {
     const gap = Number(row.check.gap);
-    lines.push(el('p', {}, `CoinGecko check: its last price, from ${plural(row.check.age, 'second', 'seconds')} before, `
+    lines.push(sourceLine(['gecko', `CoinGecko's last price, from ${plural(row.check.age, 'second', 'seconds')} before, `
       + `was ${percent(String(Math.abs(gap)))} ${gap >= 0 ? 'better' : 'worse'} for you than the pool's exact price. `
-      + (row.check.fast ? 'The price was moving fast. A change before your swap is not part of this cost.'
-        : 'A gap about the size of the pool\'s fee is normal.')));
-  } else {
-    lines.push(el('p', {}, 'CoinGecko check: CoinGecko had no price from the minute before this swap to compare.'));
+      + (row.check.fast ? 'The price was moving fast.' : 'A gap about the size of the pool\'s fee is normal.')]));
   }
-  lines.push(el('p', {}, link(row.tx, 'See this transaction on Solana Explorer')));
-  return el('div', { class: 'working' }, ...lines);
+  return el('section', {}, ...lines);
+}
+
+function protection(row) {
+  if (!row.limit) {
+    return el('section', {}, el('h4', {}, 'Your price limit (slippage)'),
+      el('p', { class: 'muted' }, 'Not shown: your app checked the limit itself, through another program, or the pool '
+        + 'does not record it.'));
+  }
+  const room = row.limit.room;
+  return el('section', {}, el('h4', {}, 'Your price limit (slippage)'),
+    el('p', {}, big(room) ? 'Your swap had almost no price limit: it would have gone through at nearly any price.'
+      : `Your swap would have gone through even at a price ${percent(room)} worse than it got.`),
+    sourceLine(ADVICE.limit.source));
+}
+
+function next(row) {
+  if (!row.advice.length) return null;
+  return el('section', {}, el('h4', {}, 'Next time'), el('ul', { class: 'advice' },
+    ...row.advice.filter((a) => a.kind !== 'limit').map((a) => el('li', {}, el('strong', {}, ADVICE[a.kind].title),
+      el('p', {}, ADVICE[a.kind].one(a, row)), sourceLine(ADVICE[a.kind].source))),
+    ...row.advice.filter((a) => a.kind === 'limit').map((a) => el('li', {}, el('strong', {}, ADVICE.limit.title),
+      el('p', {}, ADVICE.limit.one(a, row))))));
 }
 
 function renderSkipped() {
@@ -281,14 +469,17 @@ function renderSkipped() {
 // ------------------------------------------------------------------------------------- the spreadsheet
 function download() {
   const head = ['Time (UTC)', 'Transaction', 'Result', 'Reason', 'Paid', 'Paid token', 'Received', 'Received token',
-    'Pools', 'Worth at the pool price', 'Cost %', 'Trading fees %', 'Price impact %', 'Other costs %', 'Value (USD)',
-    'Cost (USD)', 'Trading fees (USD)', 'Price impact (USD)', 'Other costs (USD)', 'Network fee (SOL)', 'Tip (SOL)',
-    'Deposits (SOL)', 'SOL sent to other accounts', 'CoinGecko gap %', 'Price moving fast'];
+    'Pools', 'Worth at the pool price', 'Cost %', 'Trading fees %', 'Price impact %', 'App and other fees %',
+    'Value (USD)', 'Cost (USD)', 'Trading fees (USD)', 'Price impact (USD)', 'App and other fees (USD)',
+    'Network fee (SOL)', 'Tip (SOL)', 'Deposits (SOL)', 'SOL sent to other accounts', 'CoinGecko gap %',
+    'Price moving fast', 'Market movement %', 'Market movement seconds', 'Pushed in the same block %',
+    'Price limit %', 'Advice'];
   const measured = report.swaps.map((r) => [r.time, r.tx, 'measured', '', r.paid.amount, r.paid.mint,
     r.received.amount, r.received.mint, r.pools.map((p) => `${p.service} ${p.address}`).join(' '), r.expected,
     r.share.total, r.share.fees, r.share.impact, r.share.other, r.usd?.value, r.usd?.total, r.usd?.fees, r.usd?.impact,
     r.usd?.other, r.extras.network_fee, r.extras.tip, r.extras.deposits, r.extras.sent_apart, r.check.gap,
-    r.check.fast ? 'yes' : 'no']);
+    r.check.fast ? 'yes' : 'no', r.movement?.share ?? '', r.movement?.seconds ?? '', r.movement?.pushed ?? '',
+    r.limit?.room ?? '', r.advice.map((a) => a.kind).join(' ')]);
   const skipped = report.skipped.map((s) => [s.time, s.tx, 'not measured', s.message + (s.detail ? ` (${s.detail})` : '')]);
   const text = `﻿${[head, ...measured, ...skipped].map((r) => r.map(cell).join(',')).join('\r\n')}`;
   const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
@@ -299,6 +490,16 @@ function download() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// "See the swap" opens that swap's working, so the numbers behind the advice are right there.
+$('#next').addEventListener('click', (event) => {
+  const target = event.target.closest('[data-open]');
+  if (!target) return;
+  const row = document.getElementById(`tx-${target.dataset.open}`);
+  if (!row) return;
+  event.preventDefault();
+  row.querySelector('details').open = true;
+  row.scrollIntoView({ block: 'start' });
+});
 $('#ask').addEventListener('submit', start);
 $('#cancel').addEventListener('click', stop);
 $('#sort').addEventListener('change', renderSwaps);

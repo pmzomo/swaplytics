@@ -11,6 +11,7 @@ from solders.keypair import Keypair
 
 from swapcost.cache import Cache
 from swapcost.chain import BATCH, LIMITED, MAINNET, Chain, ChainError, slim
+from swapcost.exact import PUMPFUN
 from swapcost.gecko import Gecko, GeckoBusy, GeckoError, Leg, TooMany, clean, parse_leg, price_near
 from swapcost.pace import Pace
 from swapcost.swaps import SOL, read_swap
@@ -405,3 +406,49 @@ def test_the_cache_forgets_on_time(tmp_path):
 
 def test_the_usdc_helper_is_the_real_mint():
     assert USDC == 'usdc-mint'  # the swap tests use a made up name, so real addresses are only used here
+
+
+# ------------------------------------------------------------------------------------- a pool's earlier transactions
+class History(Rpc):
+    def __init__(self, rows):
+        super().__init__()
+        self.rows, self.asked = rows, []
+
+    def signatures_for_address(self, address, limit, before, commitment):
+        assert commitment == 'finalized'
+        self.asked.append((address, before, limit))
+        return self.rows
+
+
+def test_a_pools_history_is_read_checked_and_kept():
+    rows = [{'signature': SIGS[1], 'slot': 9, 'blockTime': T, 'err': None, 'memo': None},
+            {'signature': SIGS[2], 'slot': 9, 'blockTime': T, 'err': {'x': 1}},
+            {'signature': SIGS[3], 'slot': 5, 'blockTime': None, 'err': None}]
+    rpc = History(rows)
+    solana = chain(rpc)
+    found = solana.history(POOL, SIGS[0], 50)
+    assert found == [{'signature': SIGS[1], 'slot': 9, 'time': T, 'failed': False},
+                     {'signature': SIGS[2], 'slot': 9, 'time': T, 'failed': True},
+                     {'signature': SIGS[3], 'slot': 5, 'time': None, 'failed': False}]
+    assert solana.history(POOL, SIGS[0], 50) == found and rpc.asked == [(POOL, SIGS[0], 50)]
+
+
+@pytest.mark.parametrize('rows', [
+    [{'signature': SIGS[1], 'slot': 5}, {'signature': SIGS[2], 'slot': 9}],   # out of order
+    [{'signature': SIGS[1]}],                                                  # no slot
+    [{'slot': 5}],                                                             # no signature
+    {'not': 'a list'}])
+def test_a_history_that_does_not_make_sense_is_refused(rows):
+    with pytest.raises(ChainError):
+        chain(History(rows)).history(POOL, SIGS[0], 50)
+
+
+def test_slim_keeps_the_data_of_a_direct_pumpfun_instruction_only():
+    tx = full(wallet_buy())
+    tx['transaction']['message']['instructions'] = [{'programId': PUMPFUN, 'accounts': ['a'], 'data': 'abc'},
+                                                    {'programId': 'other', 'accounts': ['a'], 'data': 'xyz'}]
+    tx['meta']['innerInstructions'] = [{'index': 0, 'instructions': [{'programId': PUMPFUN, 'data': 'def'}]}]
+    small = slim(tx)
+    assert small['transaction']['message']['instructions'] == [{'programId': PUMPFUN, 'data': 'abc'},
+                                                               {'programId': 'other'}]
+    assert small['meta']['innerInstructions'][0]['instructions'] == [{'programId': PUMPFUN}]

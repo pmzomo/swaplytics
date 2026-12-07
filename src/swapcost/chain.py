@@ -2,11 +2,13 @@
 import re
 import time
 from collections.abc import Callable, Iterable
+from itertools import pairwise
 from typing import Any
 
 from chainkit.rpc import RpcError, SolanaRpc
 
 from .cache import Cache
+from .exact import PUMPFUN
 from .pace import Pace
 from .swaps import may_charge_transfer_fee
 
@@ -29,11 +31,13 @@ class ChainError(Exception):
     """The message is safe to show to people."""
 
 
-def _step(item: dict[str, Any]) -> dict[str, Any]:
+def _step(item: dict[str, Any], main: bool = False) -> dict[str, Any]:
     step = {'programId': item.get('programId')}
     parsed = item.get('parsed')
     if isinstance(parsed, dict):
         step['parsed'] = {'type': parsed.get('type'), 'info': parsed.get('info')}
+    if main and item.get('programId') == PUMPFUN and isinstance(item.get('data'), str):
+        step['data'] = item['data']  # a direct pump.fun trade's limits are only in its instruction (see exact.py)
     return step
 
 
@@ -54,7 +58,7 @@ def slim(tx: dict[str, Any]) -> dict[str, Any]:
         'slot': tx.get('slot'), 'blockTime': tx.get('blockTime'), 'version': tx.get('version'),
         'transaction': {'signatures': tx['transaction']['signatures'][:1], 'message': {
             'accountKeys': [{'pubkey': k['pubkey'], 'signer': bool(k.get('signer'))} for k in message['accountKeys']],
-            'instructions': [_step(item) for item in message['instructions']]}},
+            'instructions': [_step(item, main=True) for item in message['instructions']]}},
         'meta': {'err': meta.get('err'), 'fee': meta.get('fee'), 'preBalances': meta.get('preBalances'),
                  'postBalances': meta.get('postBalances'), 'preTokenBalances': _rows(meta.get('preTokenBalances')),
                  'postTokenBalances': _rows(meta.get('postTokenBalances')),
@@ -107,9 +111,33 @@ class Chain:
                     raise ChainError('This server is not connected to Solana mainnet.')
             self._checked = True
 
+    def history(self, address: str, before: str, limit: int) -> list[dict[str, Any]]:
+        """The finalized transactions that used `address` just before the transaction `before`, newest first:
+        [{'signature', 'slot', 'time', 'failed'}]. Solana lists them in the order they ran. They never change, so they
+        are kept for a long time."""
+        key = f'history:1:{address}:{before}:{limit}'
+        cached = self.cache.get(key)
+        if cached is not None:
+            return cached
+        _, rows = self._call(lambda r: r.signatures_for_address(address, limit=limit, before=before,
+                                                                commitment='finalized'))
+        if not isinstance(rows, list):
+            raise ChainError('Solana sent an answer we could not read.')
+        found = []
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get('signature'), str) \
+                    or not isinstance(row.get('slot'), int):
+                raise ChainError('Solana sent an answer we could not read.')
+            found.append({'signature': row['signature'], 'slot': row['slot'], 'time': row.get('blockTime'),
+                          'failed': row.get('err') is not None})
+        if any(later['slot'] > earlier['slot'] for earlier, later in pairwise(found)):
+            raise ChainError('Solana sent the transactions out of order.')
+        self.cache.put(key, found, 30 * DAY)
+        return found
+
     def transaction(self, signature: str) -> dict[str, Any] | None:
         """A finalized transaction, or None if the server does not have it."""
-        key = f'tx:1:{signature}'
+        key = f'tx:2:{signature}'
         cached = self.cache.get(key)
         if cached is not None:
             return cached
