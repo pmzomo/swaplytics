@@ -279,6 +279,7 @@ function render(data) {
   }
   $('#notes').replaceChildren(...notes);
   renderNext(summary.advice || []);
+  renderExecution(summary.execution);
   renderSwaps();
   renderSkipped();
   show('result');
@@ -446,6 +447,80 @@ function protection(row) {
     sourceLine(ADVICE.limit.source));
   }
   return el('section', {}, ...lines, ...replayed(row));
+}
+
+// ------------------------------------------------------------------------------------- where execution was better
+const usd = (text) => `$${Number(text).toLocaleString('en-US')}`;
+const day = (iso) => iso.slice(0, 10);
+
+function band(g) {
+  return g.low === '0' ? `under ${usd(g.high)}` : `${usd(g.low)} to ${usd(g.high)}`;
+}
+
+function placeName(place) {
+  const pools = place.pools.map((address, i) => `${place.services[i]} ${place.names[i] || short(address)}`);
+  return place.pools.length === 1 ? pools[0] : `Route: ${pools.join(' → ')}`;
+}
+
+function executionGroup(g) {
+  const lowest = g.places.find((p) => p.key === g.lowest);
+  const rest = g.places.filter((p) => p !== lowest);
+  return el('section', { class: 'execution-group' },
+    el('h3', {}, `${token(g.paid)} → ${token(g.received)}, swaps of ${band(g)}`),
+    el('div', { class: 'table-scroll' }, el('table', { class: 'execution-table' },
+      el('thead', {}, el('tr', {}, el('th', { scope: 'col' }, 'Pool or route'),
+        el('th', { scope: 'col', class: 'num' }, 'Swaps'), el('th', { scope: 'col' }, 'Dates'),
+        el('th', { scope: 'col', class: 'num' }, 'Fees'), el('th', { scope: 'col', class: 'num' }, 'Price impact'),
+        el('th', { scope: 'col', class: 'num' }, 'Other'), el('th', { scope: 'col', class: 'num' }, 'Total cost'),
+        el('th', { scope: 'col', class: 'num' }, 'Market movement'),
+        el('th', { scope: 'col', class: 'num' }, 'Liquidity on CoinGecko'))),
+      el('tbody', {}, ...g.places.map((p) => el('tr', { class: p.key === g.lowest ? 'lowest' : null },
+        el('th', { scope: 'row' }, placeName(p)),
+        el('td', { class: 'num' }, String(p.swaps)),
+        el('td', {}, day(p.from) === day(p.to) ? day(p.from) : `${day(p.from)} to ${day(p.to)}`),
+        ...['fees', 'impact', 'other', 'total'].map((k) => el('td', { class: 'num' }, percent(p.median[k]))),
+        el('td', { class: 'num' }, p.moved ? `${percent(p.moved.median)} (${plural(p.moved.swaps, 'swap', 'swaps')})`
+          : 'Not measured'),
+        el('td', { class: 'num' }, p.liquidity ? `${dollars(p.liquidity.usd)}${p.liquidity.at
+          ? ` on ${day(p.liquidity.at)} at ${p.liquidity.at.slice(11, 16)} UTC` : ''}` : '-')))))),
+    el('p', { class: 'small' }, lowest
+      ? `In these swaps, ${placeName(lowest)} had the lowest median cost: ${percent(lowest.median.total)}, against `
+        + `${rest.map((p) => percent(p.median.total)).join(' and ')}.`
+      : 'The places had the same median cost in these swaps.'),
+    g.left_out ? el('p', { class: 'small muted' }, `${plural(g.left_out, 'more swap', 'more swaps')} of this kind went `
+      + `through places with fewer than ${report.summary.execution.min_swaps} swaps, so they are not compared.`) : null);
+}
+
+function renderExecution(x) {
+  const card = $('#execution-card');
+  card.hidden = !x || !x.measured;
+  if (card.hidden) return;
+  const rule = 'We compare your swaps of the same tokens, in the same direction and of a similar size (in steps of ten '
+    + `times: $10 to $100, $100 to $1,000), by the pool or route that gave you the price. A pool or route needs at `
+    + `least ${x.min_swaps} swaps, and a comparison needs two of them.`;
+  const notes = [];
+  if (x.one_place) notes.push(`${plural(x.one_place, 'kind of swap', 'kinds of swaps')} always went through the same place`);
+  if (x.too_few) notes.push(`${plural(x.too_few, 'kind of swap', 'kinds of swaps')} went through several places, but not `
+    + `${x.min_swaps} times through two of them`);
+  if (x.unvalued) notes.push(`${plural(x.unvalued, 'swap has', 'swaps have')} no dollar value, so no size`);
+  const sources = [
+    sourceLine(['exact', "Fees, price impact and other costs come from the pools' own records, as a share of what each "
+      + "swap should have given. Each figure is the median of that pool or route's swaps, so one odd swap does not "
+      + 'decide it.']),
+    sourceLine(['guess', "Market movement is shown apart, because other people's trades caused it, not the pool. It is "
+      + 'only measured for your largest swaps, and assumes you saw the price about 10 seconds before.']),
+    sourceLine(['gecko', "Sizes in dollars use CoinGecko's prices. Liquidity is CoinGecko's figure for the pool now, at "
+      + 'the time shown. It does not tell you how deep the pool was when you swapped.'])];
+  if (!x.groups.length) {
+    card.querySelector('#execution').replaceChildren(el('p', {}, rule),
+      el('p', { class: 'calm-note' }, 'Not enough swaps to compare yet.'
+        + (notes.length ? ` ${notes.join('; ')}.` : '')), ...sources);
+    return;
+  }
+  card.querySelector('#execution').replaceChildren(el('p', { class: 'small' }, rule), ...x.groups.map(executionGroup),
+    notes.length ? el('p', { class: 'small muted' }, `Not compared: ${notes.join('; ')}.`) : null,
+    el('p', { class: 'small muted' }, 'This is what happened to these swaps, not a promise about the next one.'),
+    ...sources);
 }
 
 // ------------------------------------------------------------------------------------- the limit replay

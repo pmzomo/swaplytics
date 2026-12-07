@@ -589,3 +589,26 @@ With a different limit, other traders might have acted differently, so it never 
 
 The needed limit is shown rounded up to 0.01%, so it always agrees with the results: a swap that needed 1.0001% shows
 1.01%, and a 1% limit refused it.
+
+## 17. Where did I get better execution?
+
+The report compares a trader's own swaps like for like. Swaps are grouped by the token paid and the token received
+(so each direction is its own group) and by size in US dollars, in steps of ten times ($1 to $10, $10 to $100, and so
+on), because price impact grows with size. Within a group, each pool, or each route through several pools, is one
+place the trader got a price.
+
+A place is compared only with at least 3 swaps in the group, and a group only when two places have that many. For each
+place the report shows the number of swaps, their first and last dates, and the median share of the swap that went to
+fees, price impact and other costs. These are exact, from the pools' own records. Medians are used so one odd swap does
+not decide a group. The place with the lowest median total cost is named, unless the difference is too small to show
+at 0.01%. Market movement is shown apart, as a median of the swaps where it was measured, because other people's trades
+caused it, not the pool.
+
+CoinGecko's liquidity for each single pool is shown with the time CoinGecko gave it. It is today's figure: context,
+never proof of how deep the pool was at the time of a swap. Dollar sizes use CoinGecko's prices, as in section 9.
+
+How often it has something to compare: we searched CoinGecko's trades for 150 wallets from the final test's sample.
+Only 1 had 3 or more trades of the same pair, direction and size in each of two pools we can read, and its report
+measured none of them, because every one of its transactions also used a trading service we cannot read yet. So for
+most wallets the section says there is not enough to compare, and why. The rule was set before looking, and it was not
+loosened to make the section fill up.

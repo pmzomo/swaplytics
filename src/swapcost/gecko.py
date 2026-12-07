@@ -8,7 +8,7 @@ import time
 import unicodedata
 from bisect import bisect_left
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -69,6 +69,7 @@ class Pool:
     name: str                  # such as "BONK / SOL"
     tokens: tuple[str, str]    # its two tokens
     liquidity: Decimal | None
+    at: int | None = None      # when CoinGecko gave these numbers (Unix seconds)
 
 
 # CoinGecko's names for trading services, as people know them. Anything else is shown with its own name.
@@ -306,7 +307,7 @@ class Gecko:
             for address in batch:
                 pool = listed.get(address)
                 if pool:
-                    found[address] = pool
+                    found[address] = pool = replace(pool, at=int(time.time()))
                 self.cache.put(f'pool:1:{address}', _pool_to(pool) if pool else [], 1800)
         return found
 
@@ -344,12 +345,13 @@ class Gecko:
 
 def _pool_to(pool: Pool) -> list[Any]:
     liquidity = None if pool.liquidity is None else str(pool.liquidity)
-    return [pool.address, pool.dex, pool.name, list(pool.tokens), liquidity]
+    return [pool.address, pool.dex, pool.name, list(pool.tokens), liquidity, pool.at]
 
 
 def _pool_from(saved: list[Any]) -> Pool:
-    address, dex, name, tokens, liquidity = saved
-    return Pool(address, dex, name, (tokens[0], tokens[1]), None if liquidity is None else Decimal(liquidity))
+    address, dex, name, tokens, liquidity, *at = saved
+    return Pool(address, dex, name, (tokens[0], tokens[1]), None if liquidity is None else Decimal(liquidity),
+                at[0] if at else None)
 
 
 def price_near(history: list[tuple[int, Decimal]], when: int) -> Decimal | None:

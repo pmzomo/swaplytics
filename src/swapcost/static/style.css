@@ -176,6 +176,12 @@ summary { cursor: pointer; color: var(--ink-2); font-size: 14px; font-weight: 60
 .replay-summary { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .replay-summary h3 { margin: 0 0 4px; font-size: 16px; }
 .replay-table { margin: 8px 0; max-width: 520px; }
+.execution-group { margin: 18px 0; padding-top: 14px; border-top: 1px solid var(--line); }
+.execution-group h3 { margin: 0 0 6px; font-size: 16px; }
+.execution-table { margin: 8px 0; font-size: 13px; min-width: 760px; }
+.execution-table th[scope=row] { font-weight: 600; max-width: 220px; }
+.execution-table tr.lowest th, .execution-table tr.lowest td { background: var(--gecko-bg); }
+.calm-note { padding: 10px 12px; border-radius: 8px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); }
 .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; }
 .reasons { list-style: none; margin: 0; padding: 0; }
 .reasons > li { padding: 12px 0; border-top: 1px solid var(--line); }

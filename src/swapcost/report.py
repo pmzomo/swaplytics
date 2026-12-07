@@ -12,6 +12,7 @@ from typing import Any
 from solders.pubkey import Pubkey
 
 from . import advice as next_steps
+from . import execution
 from .chain import Chain, ChainError
 from .cost import NoPrice, Parts, split
 from .exact import NAMES, Fill, read_fill
@@ -333,6 +334,7 @@ def _assemble(wallet: str, days: int, start: int, end: int, results: list[Measur
              'priced': 0}
     replays: dict[str, Any] = {'replayed': 0, 'identified': 0, 'not': Counter(),
                                'settings': {setting: Counter() for setting in SETTINGS}}
+    items: list[execution.Item] = []
     for result in sorted(results, key=lambda r: -(r.swap.time if isinstance(r, Measured) else r.time or 0)):
         if isinstance(result, Skipped):
             counts[result.reason] += 1
@@ -346,6 +348,12 @@ def _assemble(wallet: str, days: int, start: int, end: int, results: list[Measur
         found = _advise(row, result, movement, pools, listed)
         all_advice += [(result.swap.signature, item) for item in found]
         rows.append(row)
+        parts = result.parts
+        items.append(execution.Item(
+            result.swap.signature, result.swap.time, result.swap.paid_mint, result.swap.received_mint, row['_value'],
+            tuple(leg.pool for leg in result.legs), tuple(SERVICES[leg.dex] for leg in result.legs),
+            {k: parts.share(getattr(parts, k)) for k in ('fees', 'impact', 'other', 'total')},
+            movement.share if isinstance(movement, Movement) else None))
         if row['usd'] is None:
             counts['not_valued'] += 1
             continue
@@ -366,6 +374,7 @@ def _assemble(wallet: str, days: int, start: int, end: int, results: list[Measur
                          'settings': [{'limit': plain(setting * 100), **{k: counts[k] for k in RESULTS}}
                                       for setting, counts in replays['settings'].items()],
                          'not': dict(replays['not'].most_common())}
+    summary['execution'] = execution.compare(items, pools, iso)
     summary['advice'] = [{**group, 'usd': _usd(group['usd']) if group['priced'] else None,
                           'share': plain(group['share'] * 100, 4)}
                          for group in next_steps.summary(all_advice)]

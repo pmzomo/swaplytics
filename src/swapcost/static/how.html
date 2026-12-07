@@ -91,6 +91,17 @@
     replayed yet: the router checks one limit for its whole route and may have priced other pools too. Orca pools are
     not replayed yet either, because their price moves in steps that the trade record does not show.</p>
 
+  <h2 id="execution">Where did I get better execution?</h2>
+  <p>We compare your own swaps like for like: the same two tokens, in the same direction, and of a similar size in
+    dollars (in steps of ten times, such as $10 to $100), because a bigger swap moves the price more. Each pool, or each
+    route through several pools, is one place you got a price. A place needs at least 3 such swaps, and a comparison
+    needs two places, because fewer is chance.</p>
+  <p>For each place we show how many swaps, from when to when, and the median fees, price impact and other costs. They
+    are exact, from the pools' own records. Market movement is shown apart, because other people's trades caused it, not
+    the pool. CoinGecko's liquidity for a pool is today's, with the time CoinGecko gave it: it does not tell you how deep
+    the pool was when you swapped. Most people use one pool for each token, so most reports say there is not enough to
+    compare yet.</p>
+
   <h2 id="next">What to do next</h2>
   <p>Each suggestion comes from your own swaps, with one rule each. We set these limits before looking at any wallet's
     results:</p>

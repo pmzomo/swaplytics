@@ -1,4 +1,5 @@
 """What to do next: each rule from the swap's own numbers, and CoinGecko's pools today."""
+import time
 from decimal import Decimal as D
 from decimal import localcontext
 
@@ -19,7 +20,7 @@ from swapcost.advice import (
     summary,
 )
 from swapcost.exact import read_fill
-from swapcost.gecko import Pool, dex_name, parse_pool
+from swapcost.gecko import Pool, _pool_from, _pool_to, dex_name, parse_pool
 from swapcost.movement import Movement
 from swapcost.swaps import SOL
 
@@ -150,6 +151,13 @@ def test_pools_are_asked_for_in_batches_and_kept():
     found = client.pools(addresses)
     assert len(server.calls) == 2 and set(found) == set(addresses) - {key(5)}  # 30, then 3; one not listed
     assert client.pools(addresses) == found and len(server.calls) == 2          # kept, including "not listed"
+    assert all(abs(pool.at - time.time()) < 60 for pool in found.values())   # when CoinGecko gave the numbers
+
+
+def test_a_pool_kept_before_it_had_a_time_is_still_read():
+    pool = Pool(POOL, 'raydium', 'TOKEN / SOL', (TOKEN, SOL), D('1234.5'), 1_765_000_000)
+    assert _pool_from(_pool_to(pool)) == pool
+    assert _pool_from(_pool_to(pool)[:5]).at is None
 
 
 def test_a_tokens_pools_are_read_and_unreadable_ones_left_out():

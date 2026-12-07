@@ -24,6 +24,11 @@ You never connect a wallet or sign anything. Swaplytics only reads public data.
   the trader's app most likely showed the price. When the trader's own limit is exactly a round setting from one
   moment's price, that is the moment the app used. Otherwise two moments are shown, and a setting where they disagree
   "depends". When only one moment can be replayed and nothing shows the app used it, the result is "not known". Swaps through routers and Orca pools are marked as not replayed, with the reason.
+- **Where did I get better execution?** The trader's swaps of the same tokens, in the same direction and of a
+  similar dollar size, compared by the pool or route that gave the price: the number of swaps, the dates, and the median
+  fees, price impact and other costs (exact), with market movement apart. Only pools or routes with at least 3 such
+  swaps are compared, and only when there are two of them. CoinGecko's liquidity for each pool is shown with the time
+  CoinGecko gave it: today's figure, never proof of how deep the pool was at the time.
 - **What to do next:** the three suggestions worth most, such as trading less at once in a small pool (with the amount
   that would have moved it by 1%), using a deeper pool that CoinGecko lists for the same tokens, or setting a tighter
   price limit. Each comes from one rule, written down in advance.
