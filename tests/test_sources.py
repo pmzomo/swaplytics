@@ -592,3 +592,54 @@ def test_a_server_that_said_it_does_not_have_a_transaction_is_not_asked_again_ju
     with solana.within(5), pytest.raises(OutOfTime):
         solana.transaction(SIGS[0])
     assert missing.calls == [SIGS[0]] and busy.calls == []
+
+
+def test_a_rest_asked_for_while_a_call_waits_for_its_turn_holds_that_call_too():
+    """Found in a review: a call that has its turn and is sleeping until it must not go out during a rest that another
+    call was asked for meanwhile ("HTTP 429"). It waits for the rest to end, then takes a new turn."""
+    clock, told = Clock(), []
+
+    def sleep(seconds):
+        clock.now += seconds / 2
+        if not told:                       # halfway through the sleep, another call hears "HTTP 429"
+            told.append(clock.now)
+            pace.pause(10)
+        clock.now += seconds / 2
+
+    pace = Pace(1.0, sleep, lambda: clock.now)
+    assert pace.wait() and clock.now == 0   # the first call goes now; the next turn is at 1
+    assert pace.wait()
+    assert told == [0.5] and clock.now == pytest.approx(10.5)  # not at 1: the rest asked for at 0.5 lasts until 10.5
+
+
+def test_a_rest_that_now_runs_past_the_limit_gives_the_turn_up():
+    clock, told = Clock(), []
+
+    def sleep(seconds):
+        clock.now += seconds
+        if not told:
+            told.append(clock.now)
+            pace.pause(10)
+
+    pace = Pace(1.0, sleep, lambda: clock.now)
+    pace.wait()
+    assert not pace.wait(until=5) and clock.now == 1  # the rest now ends at 11: no call goes out during it
+
+
+def test_a_server_told_to_rest_while_we_waited_for_it_is_passed_over_for_the_other():
+    clock, told = Clock(), []
+    first, second = Rpc({SIGS[0]: full(wallet_buy())}), Rpc({SIGS[0]: full(wallet_buy())})
+
+    def sleep(seconds):
+        clock.now += seconds
+        if not told:                       # while we wait for the first server, it says "HTTP 429" to another report
+            told.append(clock.now)
+            solana.servers[0][1].pause(10)
+
+    solana = Chain([('a', 1.0), ('b', 0.5)], Cache(), rpcs=[first, second], sleep=sleep, clock=lambda: clock.now)
+    solana.servers[0][1].wait()            # nobody sleeps yet: the first server's next turn is at 1, the second's at 2
+    solana.servers[1][1].wait()
+    assert clock.now == 0 and told == []
+    with solana.within(5):
+        assert solana.transaction(SIGS[0]) is not None
+    assert told == [1] and first.calls == [] and second.calls == [SIGS[0]] and clock.now == 2
