@@ -126,11 +126,13 @@ class Chain:
         deadline = getattr(self._limit, 'deadline', None)
         for attempt in range(TRIES):
             choices = [s for s in self.servers if s[0] not in refused]
-            rpc, pace = min((s for s in choices if s[0] not in avoid), default=None,
-                            key=lambda s: s[1].next_free()) or min(choices, key=lambda s: s[1].next_free())
-            # When the server is free decides which one to ask, but only the wait itself decides whether the turn comes
-            # in time: another report can take a turn, or be told to rest, between looking and waiting.
-            if not pace.wait(until=deadline):
+            # The servers not to avoid, the first free first (all of them, if every one is to be avoided). When a
+            # server is free decides the order, but only the wait itself decides whether its turn comes in time:
+            # another report can take a turn, or be told to rest, between looking and waiting. So a server whose turn
+            # moved past the limit is passed over for the next one, and only when none can answer in time is it over.
+            order = sorted([s for s in choices if s[0] not in avoid] or choices, key=lambda s: s[1].next_free())
+            rpc, pace = next((s for s in order if s[1].wait(until=deadline)), (None, None))
+            if rpc is None:
                 raise OutOfTime('The time limit ran out.')
             try:
                 return rpc, use(self._in_time(rpc, deadline))

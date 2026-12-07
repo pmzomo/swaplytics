@@ -549,3 +549,46 @@ def test_a_turn_after_the_limit_is_not_taken():
     assert not pace.wait(until=5) and clock.now == 0  # its turn would come at 10: not taken, nothing reserved
     assert pace.next_free() == 10
     assert pace.wait() and clock.now == 10           # with no limit it still waits, as before
+
+
+def test_when_the_chosen_server_cannot_answer_in_time_another_free_server_is_asked():
+    """Found in a review: with two servers, giving up as soon as the chosen one's turn moved past the limit could stop a
+    report that the other server could still have answered in time."""
+    clock = Clock()
+    told_to_rest, free = Rpc({SIGS[0]: full(wallet_buy())}), Rpc({SIGS[0]: full(wallet_buy())})
+    solana = Chain([('a', 3.0), ('b', 3.0)], Cache(), rpcs=[told_to_rest, free], sleep=clock.sleep,
+                   clock=lambda: clock.now)
+    pace = solana.servers[0][1]
+    wait = pace.wait
+
+    def wait_after_another_report_rests(*args, **kwargs):
+        pace.pause(10)          # another report hears "HTTP 429" from this server just as we wait for it
+        return wait(*args, **kwargs)
+
+    pace.wait = wait_after_another_report_rests
+    with solana.within(5):
+        assert solana.transaction(SIGS[0]) is not None
+    assert told_to_rest.calls == [] and free.calls == [SIGS[0]] and clock.now == 0
+
+
+def test_when_no_server_can_answer_in_time_the_limit_still_holds():
+    clock = Clock()
+    first, second = Rpc({SIGS[0]: full(wallet_buy())}), Rpc({SIGS[0]: full(wallet_buy())})
+    solana = Chain([('a', 3.0), ('b', 3.0)], Cache(), rpcs=[first, second], sleep=clock.sleep, clock=lambda: clock.now)
+    for _, pace in solana.servers:
+        pace.pause(10)
+    with solana.within(5), pytest.raises(OutOfTime):
+        solana.transaction(SIGS[0])
+    assert first.calls == second.calls == [] and clock.now == 0
+
+
+def test_a_server_that_said_it_does_not_have_a_transaction_is_not_asked_again_just_to_beat_the_limit():
+    """When the other server is too busy to answer in time, the report stops: asking the server that already said no
+    would only turn "out of time" into "not found"."""
+    clock = Clock()
+    missing, busy = Rpc(), Rpc({SIGS[0]: full(wallet_buy())})
+    solana = Chain([('a', 3.0), ('b', 3.0)], Cache(), rpcs=[missing, busy], sleep=clock.sleep, clock=lambda: clock.now)
+    solana.servers[1][1].pause(10)
+    with solana.within(5), pytest.raises(OutOfTime):
+        solana.transaction(SIGS[0])
+    assert missing.calls == [SIGS[0]] and busy.calls == []
