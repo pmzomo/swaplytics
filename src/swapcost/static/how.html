@@ -61,9 +61,9 @@
   <p>When you swap, your app sets a limit: the worst price you will accept. If the price is worse, the swap fails
     instead. A wide limit lets the price move a long way against you before your swap runs. We show how
     much worse your swap could have gone and still gone through.</p>
-  <p>We only show it when your wallet called the pool's program directly, because then that program checked your limit.
-    When an app goes through a router, such as Jupiter, the router checks its own limit and gives the pool one that says
-    nothing about yours. In our final test's sample, 151 of the 185 PumpSwap trades made through another program had a
+  <p>We show it when your wallet called the pool's program directly, because then that program checked your limit, or
+    when it called Jupiter, whose instruction holds your limit for the whole route. Other routers check their own limit
+    and give the pool one that says nothing about yours. In our final test's sample, 151 of the 185 PumpSwap trades made through another program had a
     limit of 98% or more, or exactly the amount traded. Of the 375 that called PumpSwap directly, 98 had a limit of 98%
     or more: almost no protection. Every limit in the sample was kept, which shows that we read them correctly.</p>
 
@@ -87,8 +87,12 @@
     is "not known", with what that one moment would have given.</p>
   <p>A refused swap is a <strong>missed trade</strong>, never money saved: you keep what you paid with, Solana usually
     still charges the network fee, and nobody knows what the price did next. We replay the trades that really happened;
-    with a different limit, other traders might have acted differently. Swaps through a router, such as Jupiter, are not
-    replayed yet: the router checks one limit for its whole route and may have priced other pools too. Orca pools are
+    with a different limit, other traders might have acted differently. Swaps routed by Jupiter are replayed exactly, even when we cannot measure their cost (a route through pools we
+    cannot read yet, or split between pools), because
+    Jupiter's instruction holds its own quote for the whole route and your limit, and its records in your transaction
+    show what each trade delivered. Jupiter checks only at the end that the route delivered at least the quote less your
+    limit, so a tighter limit would have changed that check, not the trades. This replays the route you took: with
+    another limit, Jupiter might have picked another route. Other routers are not replayed yet. Orca pools are
     not replayed yet either, because their price moves in steps that the trade record does not show.</p>
 
   <h2 id="execution">Where did I get better execution?</h2>
@@ -136,9 +140,15 @@
       <tr><td>Market movement</td><td>The pool's earlier trade records, in Solana's order</td><td>Exact prices. Assumes
         you saw the price about 10 seconds before your swap</td></tr>
       <tr><td>Trades in the same block</td><td>The pool's trade records in that block</td><td>Exact</td></tr>
-      <tr><td>Your price limit</td><td>Your swap's own limit, when the pool's program checked it</td><td>Exact</td></tr>
+      <tr><td>Your price limit</td><td>Your swap's own limit, when the pool's program checked it, or Jupiter's
+        instruction for a whole route</td><td>Exact</td></tr>
       <tr><td>What a tighter limit would have done</td><td>Your swap's own instruction and the pool's trade records</td>
         <td>Exact when your limit shows which price your app used. Otherwise an assumption: we show two moments</td></tr>
+      <tr><td>What a tighter limit would have done, for a Jupiter route</td><td>Jupiter's quote and your limit in its
+        instruction, and its records of each trade, in your transaction</td><td>Exact, for the route you took</td></tr>
+      <tr><td>Where you got better execution</td><td>The medians of your own swaps' costs, by pool or route, and
+        CoinGecko's pool sizes</td><td>The costs are exact. The pool sizes are today's, with the time CoinGecko gave
+        them</td></tr>
       <tr><td>Dollar values</td><td>CoinGecko's hourly price of SOL or a dollar stablecoin</td><td>Can be off by as much
         as SOL moved within that hour</td></tr>
       <tr><td>Which swaps you made</td><td>CoinGecko's list of the wallet's trades</td><td>Checked against

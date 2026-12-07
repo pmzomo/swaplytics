@@ -80,8 +80,10 @@ def deeper_pool(used: Pool | None, listed: list[Pool]) -> tuple[Pool, Decimal | 
 
 
 def for_swap(*, fill: Fill | None, expected: Decimal, impact: Decimal, other: Decimal, value: Decimal | None,
-             paid: Decimal, movement: Movement | None, deeper: tuple[Pool, Decimal | None] | None) -> list[Advice]:
-    """`fill` is the pool's part of a single pool swap (None for a route). `expected`, `impact` and `other` are in
+             paid: Decimal, movement: Movement | None, deeper: tuple[Pool, Decimal | None] | None,
+             room: Decimal | None = None) -> list[Advice]:
+    """`fill` is the pool's part of a single pool swap (None for a route). `room` is the room that Jupiter's limit
+    left a routed swap, when the wallet called Jupiter itself. `expected`, `impact` and `other` are in
     the token received. `value` is what the trader paid, in US dollars, if known; `paid` is how much they paid."""
     found: list[Advice] = []
     with localcontext() as context:
@@ -98,8 +100,10 @@ def for_swap(*, fill: Fill | None, expected: Decimal, impact: Decimal, other: De
         if fill is not None and deeper and impact_share >= SOME_IMPACT:
             pool, times = deeper
             found.append(Advice(DEEPER, impact_share, usd(impact_share), pool=pool, times=times))
-        if fill is not None and fill.room is not None and fill.room >= WIDE_LIMIT:
-            found.append(Advice(LIMIT, fill.room, usd(min(fill.room, Decimal(1)))))
+        if fill is not None and fill.room is not None:
+            room = fill.room
+        if room is not None and room >= WIDE_LIMIT:
+            found.append(Advice(LIMIT, room, usd(min(room, Decimal(1)))))
         if movement is not None and movement.pushed is not None and movement.pushed >= PUSHED:
             found.append(Advice(BLOCK, movement.pushed, usd(movement.pushed),
                                 others=len(movement.pushers)))

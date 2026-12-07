@@ -38,6 +38,8 @@ from dataclasses import dataclass
 from decimal import Decimal, localcontext
 
 from .exact import PRECISION, Fill
+from .jupiter import REASONS as JUPITER_REASONS
+from .jupiter import Route
 from .movement import Movement, NoMovement
 
 SETTINGS = (Decimal('0.005'), Decimal('0.01'), Decimal('0.02'), Decimal('0.03'))
@@ -47,14 +49,15 @@ BLOCK, EARLIER = 'block', 'earlier'
 
 REASONS = {
     'route': 'Only for swaps through a single pool.',
-    'router': 'Your swap went through a router or a trading app\'s own program. It checks one limit for the whole swap '
-              'and may have priced other pools too, so we cannot replay it accurately yet.',
+    'router': 'Your swap went through a router or a trading app\'s own program other than Jupiter. It checks one limit '
+              'for the whole swap, which we cannot read yet, so we do not replay it.',
     'orca': 'Not yet for Orca pools: their price moves in steps, and replaying a trade needs more of the pool than its '
             'record shows.',
     'unknown': 'Your swap used an instruction whose limit we cannot read yet.',
     'not_checked': 'Not replayed: we replay the largest swaps first, and stop after a time limit.',
     'before': 'Not replayed: we could not see the pool as it was before your swap (see "Before your swap").',
     'too_big': 'Not replayed: the pool did not hold enough tokens then for this trade.',
+    **JUPITER_REASONS,
 }
 
 
@@ -98,6 +101,21 @@ class NoReplay:
     @property
     def message(self) -> str:
         return REASONS[self.reason]
+
+
+@dataclass(frozen=True)
+class RouteReplay:
+    """A swap through Jupiter, replayed exactly: Jupiter's own quote and limit are in its instruction, and a tighter
+    limit would only have changed Jupiter's final check (see jupiter.py)."""
+    route: Route
+    used = 'jupiter'
+    known = True
+    seconds = None
+
+    def result(self, setting: Decimal) -> str:
+        return 'through' if self.route.passes(int(setting * 10_000)) else 'refused'
+
+    seen = result
 
 
 def outcome(kind: str, forward: bool, amount: int, state: tuple[int, ...]) -> Decimal | None:
@@ -152,5 +170,15 @@ def replay(fill: Fill | None, movement: Movement | NoMovement | None) -> Replay 
     return Replay(tuple(moments), used, movement.seconds)
 
 
-__all__ = ['BLOCK', 'EARLIER', 'REASONS', 'SETTINGS', 'Moment', 'NoReplay', 'Replay', 'outcome', 'replay',
-           'round_setting']
+def replay_swap(fill: Fill | None, movement: Movement | NoMovement | None,
+                route: Route | str | None) -> Replay | RouteReplay | NoReplay:
+    """A measured swap: through Jupiter, replayed from Jupiter's own check; otherwise as `replay` does."""
+    if isinstance(route, Route):
+        return RouteReplay(route)
+    if isinstance(route, str):
+        return NoReplay(route)
+    return replay(fill, movement)
+
+
+__all__ = ['BLOCK', 'EARLIER', 'REASONS', 'SETTINGS', 'Moment', 'NoReplay', 'Replay', 'RouteReplay', 'outcome',
+           'replay', 'replay_swap', 'round_setting']

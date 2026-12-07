@@ -4,7 +4,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal, localcontext
 from typing import Any
@@ -17,10 +17,11 @@ from .chain import Chain, ChainError
 from .cost import NoPrice, Parts, split
 from .exact import NAMES, Fill, read_fill
 from .gecko import Gecko, GeckoError, Leg, Pool, Token, dex_name, price_near
+from .jupiter import Route, read_route
 from .movement import REASONS as MOVE_REASONS
 from .movement import Movement, NoMovement
 from .movement import measure as measure_movement
-from .replay import SETTINGS, NoReplay, Replay, replay, round_setting
+from .replay import SETTINGS, NoReplay, Replay, RouteReplay, replay_swap, round_setting
 from .swaps import REASONS as SWAP_REASONS
 from .swaps import SOL, NotMeasured, Swap, read_swap
 
@@ -40,6 +41,8 @@ WORKERS = 4
 MOVE_LIMIT = 10    # swaps checked for market movement: the largest first
 MOVE_SECONDS = 60  # and for at most this long, because old transactions are slow to read from free servers
 TOKEN_LIMIT = 8    # tokens whose other pools are looked up on CoinGecko
+ROUTE_LIMIT = 40   # swaps through services we cannot read, read only to replay their Jupiter route: the newest first
+ROUTE_SECONDS = 45  # and for at most this long
 
 REASONS = {
     **SWAP_REASONS,
@@ -71,6 +74,7 @@ class Measured:
     legs: tuple[Leg, ...]
     fills: tuple[Fill, ...]
     parts: Parts
+    route: Route | str | None = None  # the Jupiter route the wallet called, or why it cannot be replayed
 
 
 @dataclass(frozen=True)
@@ -79,6 +83,7 @@ class Skipped:
     time: int | None
     reason: str
     detail: str = ''
+    route: Route | str | None = None  # its Jupiter route, if it went through one: its limit can still be replayed
 
 
 def route(legs: Iterable[Leg], paid: str, received: str) -> list[Leg]:
@@ -133,7 +138,15 @@ def measure(tx: dict[str, Any], wallet: str, legs: list[Leg], fee_settings: dict
         return Skipped(signature, got.time, 'split', str(exc))
     if sum((fill.rounding for fill in fills), Decimal(0)) > TOO_SMALL:
         return Skipped(signature, got.time, 'too_small')
-    return Measured(got, tuple(order), tuple(fills), parts)
+    return Measured(got, tuple(order), tuple(fills), parts, _route_for(tx, wallet, got))
+
+
+def _route_for(tx: dict[str, Any], wallet: str, swap: Swap) -> Route | str | None:
+    """The Jupiter route that made this swap, if the wallet called Jupiter: it must trade the same two tokens."""
+    found = read_route(tx, wallet)
+    if isinstance(found, Route) and (found.legs[0].paid != swap.paid_mint or found.received != swap.received_mint):
+        return 'jupiter_other_tokens'
+    return found
 
 
 def compare(gecko: Gecko, measured: Measured) -> tuple[Decimal, int] | None:
@@ -254,6 +267,8 @@ def build(gecko: Gecko, chain: Chain, wallet: str, days: int, *, now: float | No
         except ChainError:
             settings = {}
         result = measure(tx, wallet, by_tx[signature], settings)
+        if isinstance(result, Skipped):  # its cost cannot be measured, but a Jupiter route's limit can be replayed
+            result = replace(result, route=read_route(tx, wallet))
         return result, compare(gecko, result) if isinstance(result, Measured) else None
 
     results: list[Measured | Skipped] = [Skipped(tx, by_tx[tx][0].time if tx in by_tx else None, 'unreadable')
@@ -279,6 +294,8 @@ def build(gecko: Gecko, chain: Chain, wallet: str, days: int, *, now: float | No
     dollars = {coin: gecko.dollar_prices(coin, start, end) for coin in sorted(needed | {'solana'})}
     names = gecko.tokens({m.swap.paid_mint for m in measured} | {m.swap.received_mint for m in measured})
     movements = _movements(chain, wallet, measured, dollars, progress, clock)
+    routes = _unmeasured_routes(chain, wallet, results, progress, clock)
+    results = [replace(r, route=routes[r.tx]) if isinstance(r, Skipped) and r.tx in routes else r for r in results]
     progress('pools', 0, 0)
     pools, listed = _pools(gecko, measured)
     return _assemble(wallet, days, start, end, results, checks, dollars, names, movements, pools, listed)
@@ -300,6 +317,31 @@ def _movements(chain: Chain, wallet: str, measured: list[Measured], dollars: dic
                                                    time=m.swap.time, pool=m.legs[0].pool, fill=m.fills[0],
                                                    wallet=wallet)
         progress('movement', count, len(chosen))
+    return found
+
+
+def _unmeasured_routes(chain: Chain, wallet: str, results: list[Measured | Skipped],
+                       progress: Callable[[str, int, int], None],
+                       clock: Callable[[], float]) -> dict[str, Route | str | None]:
+    """Swaps through a service we cannot read are never read for their cost. If one went through Jupiter, Jupiter's own
+    quote and check still replay its limit exactly, so the newest are read for that alone, until the time limit."""
+    chosen = sorted((r for r in results if isinstance(r, Skipped) and r.reason == 'unsupported'),
+                    key=lambda r: -(r.time or 0))[:ROUTE_LIMIT]
+    found: dict[str, Route | str | None] = {}
+    if not chosen:
+        return found
+    progress('routes', 0, len(chosen))
+    deadline = clock() + ROUTE_SECONDS
+    for count, skipped in enumerate(chosen, 1):
+        if clock() > deadline:
+            break
+        try:
+            tx = chain.transaction(skipped.tx)
+        except ChainError:
+            tx = None
+        if tx is not None:
+            found[skipped.tx] = read_route(tx, wallet)
+        progress('routes', count, len(chosen))
     return found
 
 
@@ -332,7 +374,7 @@ def _assemble(wallet: str, days: int, start: int, end: int, results: list[Measur
     all_advice: list[tuple[str, next_steps.Advice]] = []
     moved = {'checked': 0, 'against': Decimal(0), 'favour': Decimal(0), 'big': 0, 'pushed': 0, 'pushed_usd': Decimal(0),
              'priced': 0}
-    replays: dict[str, Any] = {'replayed': 0, 'identified': 0, 'not': Counter(),
+    replays: dict[str, Any] = {'replayed': 0, 'identified': 0, 'jupiter': 0, 'unmeasured': 0, 'not': Counter(),
                                'settings': {setting: Counter() for setting in SETTINGS}}
     items: list[execution.Item] = []
     for result in sorted(results, key=lambda r: -(r.swap.time if isinstance(r, Measured) else r.time or 0)):
@@ -340,11 +382,15 @@ def _assemble(wallet: str, days: int, start: int, end: int, results: list[Measur
             counts[result.reason] += 1
             skipped.append({'tx': result.tx, 'time': iso(result.time), 'reason': result.reason,
                             'message': REASONS[result.reason], 'detail': result.detail})
+            if isinstance(result.route, Route):  # not measured, but its Jupiter limit is replayed exactly
+                _add_replay(skipped[-1], RouteReplay(result.route), replays)
+                replays['unmeasured'] += 1
             continue
         row = _row(result, checks.get(result.swap.signature), dollars)
         movement = movements.get(result.swap.signature)
         _add_movement(row, result, movement, moved)
-        _add_replay(row, replay(result.fills[0] if len(result.fills) == 1 else None, movement), replays)
+        _add_replay(row, replay_swap(result.fills[0] if len(result.fills) == 1 else None, movement, result.route),
+                    replays)
         found = _advise(row, result, movement, pools, listed)
         all_advice += [(result.swap.signature, item) for item in found]
         rows.append(row)
@@ -371,6 +417,7 @@ def _assemble(wallet: str, days: int, start: int, end: int, results: list[Measur
                            'favour': _usd(moved['favour']) if moved['priced'] else None,
                            'pushed_usd': _usd(moved['pushed_usd']) if moved['priced'] else None}
     summary['replay'] = {'replayed': replays['replayed'], 'identified': replays['identified'],
+                         'jupiter': replays['jupiter'], 'unmeasured': replays['unmeasured'],
                          'settings': [{'limit': plain(setting * 100), **{k: counts[k] for k in RESULTS}}
                                       for setting, counts in replays['settings'].items()],
                          'not': dict(replays['not'].most_common())}
@@ -426,10 +473,27 @@ def _row(m: Measured, check: tuple[Decimal, int] | None, dollars: dict[str, list
         'extras': {k: plain(v) for k, v in extras.items()},
         'check': {'gap': None if gap is None else plain(gap * 100, 4), 'age': age,
                   'fast': gap is not None and abs(gap) > FAST},
-        'limit': None if len(m.fills) != 1 or m.fills[0].room is None else {'room': plain(m.fills[0].room * 100, 4)},
+        'limit': _limit(m),
         '_exact': exact or {},
         '_value': value if usd is not None else None,
     }
+
+
+def _limit(m: Measured) -> dict[str, Any] | None:
+    """How much worse the swap could have gone and still gone through, when we can see the limit that was checked:
+    the pool's, for a direct call, or Jupiter's, for the whole route."""
+    if isinstance(m.route, Route):
+        room = _jupiter_room(m.route)
+        return {'room': plain(room * 100, 4), 'setting': plain(Decimal(m.route.slippage_bps) / 100), 'by': 'jupiter'}
+    if len(m.fills) != 1 or m.fills[0].room is None:
+        return None
+    return {'room': plain(m.fills[0].room * 100, 4)}
+
+
+def _jupiter_room(route: Route) -> Decimal:
+    with localcontext() as context:
+        context.prec = 60
+        return 1 - Decimal(route.quoted * (10_000 - route.slippage_bps) // 10_000) / route.delivered
 
 
 def _usd(amount: Decimal) -> str:
@@ -479,10 +543,30 @@ def needed_text(needed: Decimal) -> str:
     return plain((needed * 100).quantize(Decimal('0.01'), ROUND_CEILING))
 
 
-def _add_replay(row: dict[str, Any], found: Replay | NoReplay, replays: dict[str, Any]) -> None:
+def _add_replay(row: dict[str, Any], found: Replay | RouteReplay | NoReplay, replays: dict[str, Any]) -> None:
     if isinstance(found, NoReplay):
         row['replay'] = {'reason': found.reason, 'message': found.message}
         replays['not'][found.reason] += 1
+        return
+    if isinstance(found, RouteReplay):
+        route = found.route
+        row['replay'] = {'used': 'jupiter', 'known': True, 'seconds': None, 'moments': [],
+                         'route': {'instruction': route.name, 'limit': plain(Decimal(route.slippage_bps) / 100),
+                                   'needed': needed_text(route.needed),
+                                   # Jupiter may keep part of anything above its quote, so then we only say
+                                   # that the route delivered at least the quote
+                                   'better': (plain(-route.needed * 100, 4) if route.needed < 0
+                                              and not route.positive_bps else None),
+                                   'above': route.needed < 0 and bool(route.positive_bps),
+                                   'trades': len(route.legs), 'split': route.split,
+                                   'fee': plain(Decimal(route.fee_bps) / 100) if route.fee_charged else None},
+                         'results': [{'limit': plain(s * 100), 'result': found.result(s), 'seen': found.seen(s)}
+                                     for s in SETTINGS]}
+        replays['replayed'] += 1
+        replays['identified'] += 1
+        replays['jupiter'] += 1
+        for setting in SETTINGS:
+            replays['settings'][setting][found.result(setting)] += 1
         return
     moments = []
     for moment in found.moments:
@@ -510,7 +594,8 @@ def _advise(row: dict[str, Any], m: Measured, movement: Movement | NoMovement | 
             deeper = deeper or next_steps.deeper_pool(used, listed.get(token, []))
     found = next_steps.for_swap(fill=m.fills[0] if single else None, expected=m.parts.expected,
                                 impact=m.parts.impact, other=m.parts.other, value=row['_value'], paid=m.swap.paid,
-                                movement=movement if isinstance(movement, Movement) else None, deeper=deeper)
+                                movement=movement if isinstance(movement, Movement) else None, deeper=deeper,
+                                room=_jupiter_room(m.route) if isinstance(m.route, Route) else None)
     for pool in row['pools']:
         info = pools.get(pool['address'])
         pool['liquidity'] = None if info is None or info.liquidity is None else _usd(info.liquidity)

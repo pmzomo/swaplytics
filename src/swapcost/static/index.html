@@ -36,7 +36,7 @@
           <input type="radio" name="days" id="d30" value="30"><label for="d30">30 days</label>
         </div>
       </fieldset>
-      <button class="button" type="submit">Show the costs</button>
+      <button class="button" type="submit" disabled>Show the costs</button>
       <p class="hint">Up to 200 swaps. Swaps from the last 10 minutes are not included yet.</p>
     </form>
   </section>
@@ -49,6 +49,7 @@
       <li data-step="transactions">Reading each swap on Solana <span class="count"></span></li>
       <li data-step="dollars">Adding dollar values from CoinGecko</li>
       <li data-step="movement">Checking the seconds before your largest swaps <span class="count"></span></li>
+      <li data-step="routes">Reading Jupiter routes through pools we cannot measure <span class="count"></span></li>
       <li data-step="pools">Comparing pools with CoinGecko</li>
     </ol>
     <p class="hint">Swaps older than a day take longer: Solana's free public server gives about one old transaction a

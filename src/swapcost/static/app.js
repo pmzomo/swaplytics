@@ -15,7 +15,7 @@ const EXTRAS = [ // name, title, explanation, and the words used inside a senten
   ['sent_apart', 'SOL sent to other accounts', 'Often an app\'s fee, but it could be a payment',
     'SOL sent to other accounts'],
 ];
-const STEPS = ['trades', 'transactions', 'dollars', 'movement', 'pools'];
+const STEPS = ['trades', 'transactions', 'dollars', 'movement', 'routes', 'pools'];
 const PERIODS = { 1: 'the last 24 hours', 7: 'the last 7 days', 30: 'the last 30 days' };
 const SOURCES = { // where a number comes from: shown as a small label, then a sentence
   exact: 'Exact', gecko: 'CoinGecko', guess: 'Assumption',
@@ -104,8 +104,8 @@ const ADVICE = {
     all: (g) => `${plural(g.count, 'swap', 'swaps')} had a price limit of 10% or more`
       + `${big(g.share) ? ', and some had almost none' : `, up to ${percent(g.share)}`}. A wide limit lets other trades `
       + 'push the price against you before your swap runs. Open a swap to see what tighter limits would have done.',
-    source: ['exact', 'Your swap\'s own limit, which the pool\'s program checked. We only show it when your wallet called '
-      + 'the pool directly. When an app goes through a router, the router checks its own limit, which we cannot see.'],
+    source: ['exact', 'Your swap\'s own limit, which the pool\'s program checked, because your wallet called the pool '
+      + 'directly.'],
   },
   block: {
     title: 'Watch for trades just before yours',
@@ -169,6 +169,7 @@ async function start(event) {
       body: JSON.stringify({ wallet, days }) });
     const answer = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(answer.error || 'Something went wrong. Please try again.');
+    history.replaceState(null, '', `#${new URLSearchParams({ wallet, days })}`);
     show('working');
     progress({ step: 'trades', done: 0, total: 0 });
     $('#working-title').focus();
@@ -188,7 +189,7 @@ function progress({ step, done, total }) {
     const count = item.querySelector('.count');
     if (count) count.textContent = i === index && total ? `(${done} of ${total})` : '';
   });
-  if (['transactions', 'movement'].includes(step) && total) $('#bar').value = done / total;
+  if (['transactions', 'movement', 'routes'].includes(step) && total) $('#bar').value = done / total;
   else $('#bar').removeAttribute('value');
 }
 
@@ -232,6 +233,7 @@ function stop() {
   following += 1;
   clearTimeout(polling);
   polling = null;
+  history.replaceState(null, '', location.pathname);  // so reloading does not start it again
   show('start');
   $('#wallet').focus();
 }
@@ -308,15 +310,18 @@ function moves(movement) {
 }
 
 function renderNext(groups) {
-  $('#next-card').hidden = !report.summary.measured;
-  renderReplay(report.summary);
+  const { summary } = report;
+  $('#next-card').hidden = !summary.measured && !summary.replay?.replayed;
+  renderReplay(summary);
   const items = groups.map((g) => {
     const words = ADVICE[g.kind];
     return el('li', {}, el('strong', {}, words.title), el('p', {}, words.all(g)),
       el('a', { href: `#tx-${g.tx}`, class: 'small', 'data-open': g.tx }, 'See the swap'));
   });
-  $('#next').replaceChildren(...(items.length ? items : [el('li', { class: 'calm' }, el('strong', {}, 'Nothing stands out'),
-    el('p', {}, 'Your swaps cost about what these pools charge.'))]));
+  const calm = summary.measured ? [el('strong', {}, 'Nothing stands out'),
+    el('p', {}, 'Your swaps cost about what these pools charge.')]
+    : [el('strong', {}, 'No costs to advise on'), el('p', {}, 'We could not measure any swap\'s cost in this period.')];
+  $('#next').replaceChildren(...(items.length ? items : [el('li', { class: 'calm' }, ...calm)]));
 }
 
 function renderSwaps() {
@@ -339,7 +344,8 @@ function tags(row) {
   if (kinds.has('size')) found.push(['Big for this pool', 'warn']);
   if (kinds.has('limit')) {
     const room = row.advice.find((a) => a.kind === 'limit').share;
-    found.push([big(room) ? 'No real price limit' : `Price limit ${percent(room)}`, 'warn']);
+    found.push([big(room) ? 'No real price limit' : `Price limit ${row.limit?.by === 'jupiter'
+      ? setting(row.limit.setting) : percent(room)}`, 'warn']);
   }
   if (kinds.has('app')) found.push(['App fee', 'plain']);
   return found.map(([text, kind]) => el('span', { class: `tag ${kind}` }, text));
@@ -442,9 +448,11 @@ function protection(row) {
       + 'the pool does not record it.'));
   } else {
     const room = row.limit.room;
-    lines.push(el('p', {}, big(room) ? 'Your swap had almost no price limit: it would have gone through at nearly any '
-      + 'price.' : `Your swap would have gone through even at a price ${percent(room)} worse than it got.`),
-    sourceLine(ADVICE.limit.source));
+    lines.push(el('p', {}, (row.limit.by === 'jupiter' ? `Your app set a limit of ${setting(row.limit.setting)} from `
+      + "Jupiter's quote, and Jupiter checked it once for the whole route. " : '')
+      + (big(room) ? 'Your swap had almost no price limit: it would have gone through at nearly any price.'
+        : `Your swap would have gone through even at a price ${percent(room)} worse than it got.`)),
+    sourceLine(row.limit.by === 'jupiter' ? JUPITER_SOURCE : ADVICE.limit.source));
   }
   return el('section', {}, ...lines, ...replayed(row));
 }
@@ -531,8 +539,13 @@ const RESULTS = {
   unknown: ['Not known', 'warn'],
 };
 const SEEN = { through: 'would have gone through', refused: 'would have been refused', depends: 'depends' };
+const JUPITER_SOURCE = ['exact', "Jupiter's own instruction in your transaction: its quote for the whole route, "
+  + 'and your limit.'];
 const NOT_REPLAYED = { // short words for the summary
-  router: 'through a router or app', route: 'through more than one pool', orca: 'on Orca',
+  router: 'through a router or app other than Jupiter', route: 'through more than one pool', orca: 'on Orca',
+  jupiter_several: 'calling Jupiter more than once', jupiter_not_yours: 'run by another wallet or program',
+  jupiter_exact_out: 'asking Jupiter for an exact amount out', jupiter_unknown: 'with a Jupiter instruction we cannot '
+    + 'read yet', jupiter_no_events: "without Jupiter's trade records", jupiter_mismatch: 'that did not add up',
   unknown: 'with an instruction we cannot read yet', not_checked: 'not checked (we replay the largest first)',
   before: 'where we could not look back', too_big: 'too big for the pool then',
 };
@@ -555,7 +568,17 @@ function replayed(row) {
   const parts = [el('h5', {}, 'What tighter limits would have done')];
   if (r.reason) return [...parts, el('p', { class: 'muted' }, r.message)];
   const used = r.moments.find((m) => m.name === r.used);
-  if (used) {
+  if (r.route) {
+    const x = r.route;
+    parts.push(el('p', {}, `Jupiter quoted this route before it ran, and the route delivered ${versus(x)}`
+      + (x.fee ? `, after Jupiter's platform fee of ${percent(x.fee)}` : '') + '. '
+      + `The route made ${plural(x.trades, 'trade', 'trades')}${x.split ? ', splitting the amount between pools' : ''}. `
+      + 'Jupiter checks the whole route against its quote only at the end, so a tighter limit would have changed that '
+      + 'check, not the trades: a limit at least as big as the shortfall lets the swap through.'),
+    sourceLine(['exact', "Jupiter's quote and your limit from its instruction, and what each trade delivered from "
+      + "Jupiter's own records, in your transaction. This replays the route you took: with another limit, Jupiter "
+      + 'might have picked another route.']));
+  } else if (used) {
     parts.push(el('p', {}, `Your limit is exactly ${percent(used.setting)} from the pool's price `
       + `${momentWords(r, used.name)}, so that is the price your app showed you. Since then, ${since(used)}`
       + (Number(used.needed) > 0 ? `: it needed a limit of at least ${percent(used.needed)}.` : '.')),
@@ -587,6 +610,28 @@ function replayed(row) {
   return parts;
 }
 
+// How a Jupiter route's delivery compares with Jupiter's quote.
+function versus(x) {
+  if (Number(x.needed) > 0) return `${percent(x.needed)} less than Jupiter's quote`;
+  if (x.above) return "at least Jupiter's quote";  // Jupiter may keep part of anything above it
+  return x.better ? `${percent(x.better)} more than Jupiter's quote` : "exactly Jupiter's quote";
+}
+
+// "a", "a and b", "a, b and c"
+const list = (items) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
+
+// A limit setting as people type it: 20%, not 20.00%.
+const setting = (text) => `${Number(text)}%`;
+
+// A replay's results in a few words, for a list.
+function resultWords(results) {
+  const by = (kind) => results.filter((x) => x.result === kind).map((x) => `${x.limit}%`);
+  const [through, refused] = [by('through'), by('refused')];
+  if (through.length === results.length) return `went through at every limit from ${results[0].limit}%`;
+  if (refused.length === results.length) return `refused at every limit up to ${results.at(-1).limit}%`;
+  return `refused at ${list(refused)}, went through at ${list(through)}`;
+}
+
 // The smallest of the settings that would have let a swap through, whichever moment the app used.
 function enough(row) {
   return row?.replay?.results?.find((x) => x.result === 'through')?.limit;
@@ -595,21 +640,22 @@ function enough(row) {
 function renderReplay(summary) {
   const r = summary.replay;
   const box = $('#replay-summary');
-  box.hidden = !r || !summary.measured;
+  box.hidden = !r || (!summary.measured && !r.replayed);
   if (box.hidden) return;
   const skipped = Object.entries(r.not || {}).map(([reason, count]) => `${count} ${NOT_REPLAYED[reason] || reason}`);
   const missing = skipped.length ? `Not replayed: ${skipped.join(', ')}. Open a swap to see why.` : '';
   if (!r.replayed) {
     box.replaceChildren(el('h3', {}, 'Your price limits, replayed'),
       el('p', { class: 'small muted' }, 'We could not replay any of these swaps. We replay swaps that called PumpSwap '
-        + `or pump.fun directly, after looking back at the pool. ${missing}`));
+        + `or pump.fun directly, after looking back at the pool, and swaps routed by Jupiter. ${missing}`));
     return;
   }
   const depends = r.settings.some((s) => s.depends);
   const unknown = r.settings.some((s) => s.unknown);
   box.replaceChildren(el('h3', {}, 'Your price limits, replayed'),
     el('p', { class: 'small' }, `With a tighter limit, would your swaps have gone through? We replayed `
-      + `${plural(r.replayed, 'swap', 'swaps')} on the pool's own records.`),
+      + `${plural(r.replayed, 'swap', 'swaps')}${r.unmeasured ? `, including ${plural(r.unmeasured, 'swap', 'swaps')} `
+      + 'whose cost we could not measure (listed under "Not measured")' : ''}.`),
     el('div', { class: 'table-scroll' }, el('table', { class: 'replay-table' },
       el('thead', {}, el('tr', {}, el('th', { scope: 'col' }, 'Limit'),
         el('th', { scope: 'col', class: 'num' }, 'Went through'),
@@ -620,7 +666,11 @@ function renderReplay(summary) {
         el('td', { class: 'num' }, String(s.through)), el('td', { class: 'num' }, String(s.refused)),
         depends && el('td', { class: 'num' }, String(s.depends)),
         unknown && el('td', { class: 'num' }, String(s.unknown))))))),
-    sourceLine(r.identified === r.replayed ? ['exact', 'Each swap\'s own limit showed which price its app used.']
+    r.jupiter ? el('p', { class: 'small' }, `${plural(r.jupiter, 'swap was', 'swaps were')} routed by Jupiter: `
+      + "replayed exactly from Jupiter's own quote and check, whatever pools the route used."
+      + (r.jupiter < r.replayed ? " The rest were replayed on the pool's own records." : '')) : null,
+    sourceLine(r.identified === r.replayed ? ['exact', 'Each swap\'s own limit, or Jupiter\'s quote, showed which price '
+      + 'it was checked against.']
       : ['guess', 'We do not always know when your app checked the price'
         + (depends ? ', so "depends" means it turns on how old that price was.' : '.') + (r.identified ? ` For ${plural(r.identified, 'swap', 'swaps')}, the swap's own limit `
         + 'showed which price the app used.' : '')
@@ -650,7 +700,9 @@ function renderSkipped() {
     el('span', { class: 'count num' }, String(items.length)), el('span', {}, items[0].message),
     el('details', {}, el('summary', {}, items.length === 1 ? 'Show the transaction' : 'Show the transactions'),
       el('ul', {}, ...items.slice(0, 50).map((item) => el('li', {},
-        link(item.tx, `${when(item.time)}, ${short(item.tx)}`), item.detail ? ` (${item.detail})` : ''))),
+        link(item.tx, `${when(item.time)}, ${short(item.tx)}`), item.detail ? ` (${item.detail})` : '',
+        item.replay ? el('span', { class: 'small block' }, `Its Jupiter route delivered ${versus(item.replay.route)}: `
+          + `with a tighter limit, it ${resultWords(item.replay.results)}.`) : null))),
       items.length > 50 && el('p', { class: 'hint' }, `And ${items.length - 50} more, in the spreadsheet.`)))));
 }
 
@@ -661,20 +713,31 @@ function download() {
     'Value (USD)', 'Cost (USD)', 'Trading fees (USD)', 'Price impact (USD)', 'App and other fees (USD)',
     'Network fee (SOL)', 'Tip (SOL)', 'Deposits (SOL)', 'SOL sent to other accounts', 'CoinGecko gap %',
     'Price moving fast', 'Market movement %', 'Market movement seconds', 'Pushed in the same block %',
-    'Price limit %', 'Advice', 'Replay: price the app used', 'Replay: limit needed % (just before the block)',
-    'Replay: limit needed % (earlier)', 'Replay 0.5%', 'Replay 1%', 'Replay 2%', 'Replay 3%', 'Replay note'];
+    'Price limit %', 'Price limit setting %', 'Advice', 'Replay: price the app used',
+    'Replay: limit needed % (just before the block)', 'Replay: limit needed % (earlier)',
+    "Replay: limit needed % (Jupiter's quote)", 'Replay 0.5%', 'Replay 1%', 'Replay 2%', 'Replay 3%', 'Replay note'];
+  const results = (r) => [0, 1, 2, 3].map((i) => r.replay?.results?.[i]).map((x) => (!x ? ''
+    : x.result === 'unknown' ? `not known (with that price: ${x.seen})` : x.result));
   const needed = (r, name) => r.replay?.moments?.find((m) => m.name === name)?.needed ?? '';
   const measured = report.swaps.map((r) => [r.time, r.tx, 'measured', '', r.paid.amount, r.paid.mint,
     r.received.amount, r.received.mint, r.pools.map((p) => `${p.service} ${p.address}`).join(' '), r.expected,
     r.share.total, r.share.fees, r.share.impact, r.share.other, r.usd?.value, r.usd?.total, r.usd?.fees, r.usd?.impact,
     r.usd?.other, r.extras.network_fee, r.extras.tip, r.extras.deposits, r.extras.sent_apart, r.check.gap,
     r.check.fast ? 'yes' : 'no', r.movement?.share ?? '', r.movement?.seconds ?? '', r.movement?.pushed ?? '',
-    r.limit?.room ?? '', r.advice.map((a) => a.kind).join(' '),
-    r.replay?.results ? { block: 'just before the block', earlier: 'earlier' }[r.replay.used] ?? 'not known' : '',
-    needed(r, 'block'), needed(r, 'earlier'), ...[0, 1, 2, 3].map((i) => r.replay?.results?.[i]).map((x) => (!x ? ''
-      : x.result === 'unknown' ? `not known (with that price: ${x.seen})` : x.result)),
-    r.replay?.message ?? '']);
-  const skipped = report.skipped.map((s) => [s.time, s.tx, 'not measured', s.message + (s.detail ? ` (${s.detail})` : '')]);
+    r.limit?.room ?? '', r.limit?.setting ?? '', r.advice.map((a) => a.kind).join(' '),
+    r.replay?.results ? { block: 'just before the block', earlier: 'earlier', jupiter: "Jupiter's quote" }[r.replay.used]
+      ?? 'not known' : '',
+    needed(r, 'block'), needed(r, 'earlier'), r.replay?.route?.needed ?? '', ...results(r), r.replay?.message ?? '']);
+  const skipped = report.skipped.map((s) => {
+    const row = Array(head.length).fill('');
+    [row[0], row[1], row[2], row[3]] = [s.time, s.tx, 'not measured', s.message + (s.detail ? ` (${s.detail})` : '')];
+    if (s.replay) {
+      row[head.indexOf('Replay: price the app used')] = "Jupiter's quote";
+      row[head.indexOf("Replay: limit needed % (Jupiter's quote)")] = s.replay.route.needed;
+      results(s).forEach((value, i) => { row[head.indexOf('Replay 0.5%') + i] = value; });
+    }
+    return row;
+  });
   const text = `﻿${[head, ...measured, ...skipped].map((r) => r.map(cell).join(',')).join('\r\n')}`;
   const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
   const a = el('a', { href: url, download: `swap-costs-${report.days}-days.csv` });
@@ -695,7 +758,25 @@ $('#next').addEventListener('click', (event) => {
   row.scrollIntoView({ block: 'start' });
 });
 $('#ask').addEventListener('submit', start);
+$('#ask button[type=submit]').disabled = false;  // a click before this script ran would have reloaded the page
 $('#cancel').addEventListener('click', stop);
 $('#sort').addEventListener('change', renderSwaps);
 $('#csv').addEventListener('click', download);
-$('#again').addEventListener('click', () => { show('start'); $('#wallet').focus(); });
+$('#again').addEventListener('click', () => {
+  history.replaceState(null, '', location.pathname);
+  show('start');
+  $('#wallet').focus();
+});
+
+// A link can start a report: /#wallet=<address>&days=7. It stays after the "#", which browsers never send to a
+// server, so no log anywhere links a visitor to a wallet.
+function fromLink() {
+  const options = new URLSearchParams(location.hash.slice(1));
+  const wallet = options.get('wallet');
+  if (!wallet) return;
+  $('#wallet').value = wallet;
+  if (['1', '7', '30'].includes(options.get('days'))) $(`#d${options.get('days')}`).checked = true;
+  $('#ask').requestSubmit();
+}
+window.addEventListener('hashchange', fromLink);
+fromLink();

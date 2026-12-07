@@ -69,6 +69,7 @@ h3 { font-size: 15px; margin-top: 22px; }
 .num { font-variant-numeric: tabular-nums; }
 .muted { color: var(--ink-2); }
 .small { font-size: 14px; }
+.block { display: block; }
 
 /* header and footer */
 .top { border-bottom: 1px solid var(--line); background: var(--surface); }

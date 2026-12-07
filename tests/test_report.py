@@ -265,8 +265,9 @@ def test_a_full_report_with_totals_that_add_up():
     assert ('movement', 1, 1) in steps and steps[-1] == ('pools', 0, 0)
 
 
-def test_a_transaction_through_a_service_we_cannot_read_is_not_read_from_solana():
-    """Old transactions are slow to read from free servers, and these can never be measured."""
+def test_a_transaction_through_a_service_we_cannot_read_is_only_read_after_the_rest():
+    """Old transactions are slow to read from free servers, and these can never be measured. They are read after every
+    measured swap, newest first and only up to a limit, and only to replay a Jupiter route's limit."""
     class Counting(FakeChain):
         def __init__(self, txs):
             super().__init__(txs)
@@ -279,7 +280,8 @@ def test_a_transaction_through_a_service_we_cannot_read_is_not_read_from_solana(
     found = [*legs(), *legs(tx='other', dex='raydium-clmm'), *legs(tx='mixed'), *legs(tx='mixed', dex='meteora')]
     chain = Counting({'sig': buy_tx(), 'other': buy_tx(), 'mixed': buy_tx()})
     result = run(FakeGecko(found), chain)
-    assert chain.asked == ['sig']
+    assert chain.asked[0] == 'sig' and sorted(chain.asked[1:]) == ['mixed', 'other']
+    assert not any('replay' in s for s in result['skipped'])  # not Jupiter routes
     assert sorted((s['tx'], s['reason'], s['detail']) for s in result['skipped']) == [
         ('mixed', 'unsupported', 'meteora'), ('other', 'unsupported', 'raydium-clmm')]
     assert (result['summary']['transactions'], result['summary']['measured']) == (3, 1)
@@ -396,7 +398,8 @@ def test_a_report_shows_the_price_before_each_swap_and_what_to_do_next():
     assert replayed['moments'][0]['needed'] == replayed['moments'][1]['needed']
     assert D('3.9') < D(replayed['moments'][0]['needed']) < D('4.1') and replayed['seconds'] == 12
     assert [r['result'] for r in replayed['results']] == ['refused'] * 4 and replayed['known']
-    assert summary['replay'] == {'replayed': 1, 'identified': 0, 'not': {}, 'settings': [
+    assert summary['replay'] == {'replayed': 1, 'identified': 0, 'jupiter': 0, 'unmeasured': 0, 'not': {},
+                                 'settings': [
         {'limit': limit, 'through': 0, 'refused': 1, 'depends': 0, 'unknown': 0} for limit in ('0.5', '1', '2', '3')]}
 
 

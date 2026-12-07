@@ -612,3 +612,62 @@ Only 1 had 3 or more trades of the same pair, direction and size in each of two 
 measured none of them, because every one of its transactions also used a trading service we cannot read yet. So for
 most wallets the section says there is not enough to compare, and why. The rule was set before looking, and it was not
 loosened to make the section fill up.
+
+## 18. Replaying swaps routed by Jupiter
+
+A swap through Jupiter calls Jupiter's program once. Its instruction holds Jupiter's own quote for the whole route
+(`quoted_out_amount`) and the trader's limit (`slippage_bps`). Jupiter runs every trade in the route, then checks one
+thing: that the route delivered at least the quote less the limit. If not, it fails with error 6001, "Slippage
+tolerance exceeded", and nothing is traded. So a tighter limit would not have changed the trades, only that check, and
+the replay needs no guess about when the app checked the price and no pool math. It works for any route, split or
+not, through any pools.
+
+What we read, all from the swap's own transaction:
+- The quote, the limit and the platform fee rate from the instruction, using the layouts in Jupiter v6's IDL, which its
+  program publishes on Solana (`docs/idl/jupiter.json`). The older instructions put the amounts last and the newer
+  "v2" ones first, so the route plan between them never needs to be read.
+- What the route delivered, from Jupiter's records of each trade (`SwapEvent` and `SwapsEvent`): the amounts received
+  in the token the route ends in, from trades that did not start in it.
+- Whether Jupiter took its platform fee: an app can set a fee rate that Jupiter does not charge. When it is charged,
+  Jupiter's instruction transfers exactly the delivered amount times the rate, rounded down, so we look for that
+  transfer and take it off.
+
+Because the replay needs no pool math, it also covers swaps whose cost we cannot measure: a route split between
+pools, or through pools we cannot read yet. Swaps through services we cannot read are never read for their cost, so
+after the rest of the report, the newest 40 of them are read only for this, for at most 45 seconds. A route must trade
+the same two tokens as the swap CoinGecko lists, or its limit is not that swap's.
+
+A swap is not replayed if its transaction calls Jupiter's route more than once, if another wallet or program ran the
+route, if it asks for an exact amount out, if Jupiter's records are missing, or if the route did not deliver at least
+its own quote less its limit: it went through, so that would mean we misread it.
+
+The check on 141 real routed swaps from Solana (December 2026, from the busiest PumpSwap, Orca and pump.fun pools on
+CoinGecko). We studied the first 90 to work out the rules above, then wrote the module and ran it on all 141:
+
+| Result | Swaps |
+|---|---:|
+| Replayed | 126 (12 of them split between pools) |
+| Run by another wallet or program | 12 |
+| Calling Jupiter's route more than once | 3 |
+
+| What the route delivered, against the destination account's change | Swaps |
+|---|---:|
+| Exactly equal | 59 |
+| Exactly equal, though another instruction also used that account | 15 |
+| Different, only where another instruction also moved that account | 6 |
+| Account closed in the same transaction (wrapped SOL), so no witness | 43 |
+| A loop back to the token it started in (arbitrage), so no witness | 3 |
+
+Every replayed swap delivered at least its quote less its limit. The cached copy of each transaction gives the same
+answer as the full one for all 141. Jupiter's quotes were fresh: the median route delivered exactly its quote, and the
+worst delivered 1.16% less. So tight limits rarely refused these swaps:
+
+| Limit | Went through | Refused |
+|---:|---:|---:|
+| 0.5% | 124 | 2 |
+| 1% | 125 | 1 |
+| 2% | 126 | 0 |
+| 3% | 126 | 0 |
+
+These were mostly busy traders and bots in a single day, so they say how fresh Jupiter's quotes are, not what any one
+trader should set.

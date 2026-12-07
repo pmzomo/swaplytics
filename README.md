@@ -23,7 +23,12 @@ You never connect a wallet or sign anything. Swaplytics only reads public data.
   or been refused (a missed trade, never "money saved")? It replays the trade on the pool's own records at the moment
   the trader's app most likely showed the price. When the trader's own limit is exactly a round setting from one
   moment's price, that is the moment the app used. Otherwise two moments are shown, and a setting where they disagree
-  "depends". When only one moment can be replayed and nothing shows the app used it, the result is "not known". Swaps through routers and Orca pools are marked as not replayed, with the reason.
+  "depends". When only one moment can be replayed and nothing shows the app used it, the result is "not known". Swaps
+  routed by Jupiter are replayed exactly: Jupiter's instruction holds its own quote and the trader's limit, and its
+  records show what the route delivered, so a tighter limit only changes Jupiter's final check. That works for any
+  route, so swaps whose cost cannot be measured (split routes, or pools we cannot read yet) are replayed too: the newest
+  40, read for at most 45 seconds after the rest of the report. Other routers and Orca
+  pools are marked as not replayed, with the reason.
 - **Where did I get better execution?** The trader's swaps of the same tokens, in the same direction and of a
   similar dollar size, compared by the pool or route that gave the price: the number of swaps, the dates, and the median
   fees, price impact and other costs (exact), with market movement apart. Only pools or routes with at least 3 such
@@ -89,8 +94,9 @@ each pool's fee. Pages credit "Powered by CoinGecko API" next to the data.
   they ran. Their trade records give the pool's price about 10 seconds (25 slots) earlier, and every trade in the same
   block. The latest earlier trade must leave the pool exactly as the swap found it.
 - **Price limits:** PumpSwap's records hold the trader's limit. For pump.fun's curve, it is in the instruction the
-  wallet called. Limits are only shown when the wallet called the pool's program directly, because a router checks its
-  own limit instead.
+  wallet called. Limits are shown when the wallet called the pool's program directly, or called Jupiter, whose instruction
+  holds the limit for the whole route (see docs/idl/jupiter.json for the layouts, from Jupiter's IDL on Solana). Other
+  routers check a limit we cannot read yet.
 - **Token settings:** Token-2022 mints are read to see whether a token can charge a transfer fee.
 - **Network check:** every server must report Solana mainnet's genesis hash before it is used.
 - Requests go through [chainkit](https://github.com/pmzomo/chainkit), an open source Solana library that Peter Nzomo
@@ -146,8 +152,10 @@ depend on how old the app's price was, and 6 are not known (only one moment coul
 - The cost starts from the pool's price just before the swap. Market movement shows what happened before that, but it
   assumes the trader saw the price about 10 seconds earlier, and is checked for the 10 largest swaps, for up to a
   minute. It never says why someone traded just before a swap.
-- The limit replay needs the trader's own instruction, so it covers swaps that called PumpSwap or pump.fun directly.
-  Routers check one limit for a whole route, and Orca prices move in steps that its records do not show.
+- The limit replay needs the trader's own instruction, so it covers swaps that called PumpSwap or pump.fun directly,
+  and swaps routed by Jupiter. Other routers check a limit we cannot read yet, and Orca prices move in steps that its
+  records do not show. A Jupiter replay is the route the trader took: with another limit, Jupiter might have picked
+  another route. Exact-out Jupiter swaps (a fixed amount to receive) are not replayed yet.
 - Failed transactions are not included, because CoinGecko only lists swaps that went through.
 - A report covers up to 200 swap transactions, and swaps from the last 10 minutes are not included yet.
 - Swaps older than a day are slow to read on free servers: PublicNode only keeps about a day of transactions, and

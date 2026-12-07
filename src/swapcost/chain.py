@@ -9,6 +9,7 @@ from chainkit.rpc import RpcError, SolanaRpc
 
 from .cache import Cache
 from .exact import PUMPFUN
+from .jupiter import PROGRAM as JUPITER
 from .pace import Pace
 from .swaps import may_charge_transfer_fee
 
@@ -38,6 +39,12 @@ def _step(item: dict[str, Any], main: bool = False) -> dict[str, Any]:
         step['parsed'] = {'type': parsed.get('type'), 'info': parsed.get('info')}
     if main and item.get('programId') == PUMPFUN and isinstance(item.get('data'), str):
         step['data'] = item['data']  # a direct pump.fun trade's limits are only in its instruction (see exact.py)
+    if item.get('programId') == JUPITER and isinstance(item.get('data'), str):
+        # a Jupiter route's quote and limit are only in its instruction, and its trades only in the records it sends
+        # to itself (see jupiter.py)
+        step['data'] = item['data']
+        if main:
+            step['accounts'] = list(item.get('accounts') or [])
     return step
 
 
@@ -137,7 +144,7 @@ class Chain:
 
     def transaction(self, signature: str) -> dict[str, Any] | None:
         """A finalized transaction, or None if the server does not have it."""
-        key = f'tx:2:{signature}'
+        key = f'tx:3:{signature}'  # 3: keeps Jupiter's instructions
         cached = self.cache.get(key)
         if cached is not None:
             return cached
