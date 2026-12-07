@@ -16,13 +16,19 @@ class Pace:
         self._lock = threading.Lock()
         self._next = 0.0
 
-    def wait(self) -> None:
+    def wait(self, until: float | None = None) -> bool:
+        """Wait for this call's turn, and keep it. With `until`, a turn that would only start then or later is not
+        taken: nothing is kept, nobody waits, and the answer is False. The turn is found and kept under one lock, so
+        another thread cannot move it in between."""
         with self._lock:
             now = self.clock()
             start = max(now, self._next)
+            if until is not None and start >= until:
+                return False
             self._next = start + self.gap
         if start > now:
             self.sleep(start - now)
+        return True
 
     def next_free(self) -> float:
         with self._lock:

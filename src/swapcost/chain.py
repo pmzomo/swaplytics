@@ -128,9 +128,10 @@ class Chain:
             choices = [s for s in self.servers if s[0] not in refused]
             rpc, pace = min((s for s in choices if s[0] not in avoid), default=None,
                             key=lambda s: s[1].next_free()) or min(choices, key=lambda s: s[1].next_free())
-            if deadline is not None and max(self.clock(), pace.next_free()) >= deadline:
+            # When the server is free decides which one to ask, but only the wait itself decides whether the turn comes
+            # in time: another report can take a turn, or be told to rest, between looking and waiting.
+            if not pace.wait(until=deadline):
                 raise OutOfTime('The time limit ran out.')
-            pace.wait()
             try:
                 return rpc, use(self._in_time(rpc, deadline))
             except RpcError as exc:

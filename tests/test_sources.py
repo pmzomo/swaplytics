@@ -521,3 +521,31 @@ def test_the_nearer_of_two_time_limits_counts_and_each_ends_with_its_block():
         with solana.within(first), solana.within(second), pytest.raises(OutOfTime):
             solana.transaction(SIGS[0])
     assert solana.transaction(SIGS[0]) is not None
+
+
+def test_a_turn_moved_by_another_report_after_choosing_a_server_is_still_kept_to_the_limit():
+    """Found in a review: the server was chosen by when it is free, then waited for separately. Another report can take
+    that turn, or be told to rest, in between. Here it is told to rest 10 seconds just after we look."""
+    clock, rpc = Clock(), Rpc({SIGS[0]: full(wallet_buy())})
+    solana = Chain([('a', 3.0)], Cache(), rpcs=[rpc], sleep=clock.sleep, clock=lambda: clock.now)
+    pace = solana.servers[0][1]
+    wait = pace.wait
+
+    def wait_after_another_report_rests(*args, **kwargs):
+        pace.pause(10)          # another report hears "HTTP 429" after we looked, before we wait
+        return wait(*args, **kwargs)
+
+    pace.wait = wait_after_another_report_rests
+    with solana.within(5), pytest.raises(OutOfTime):
+        solana.transaction(SIGS[0])
+    assert clock.now == 0 and rpc.calls == []       # nothing waited past the limit, and nothing was sent
+
+
+def test_a_turn_after_the_limit_is_not_taken():
+    clock = Clock()
+    pace = Pace(1.0, clock.sleep, lambda: clock.now)
+    assert pace.wait(until=5) and clock.now == 0     # the first turn is now
+    pace.pause(10)
+    assert not pace.wait(until=5) and clock.now == 0  # its turn would come at 10: not taken, nothing reserved
+    assert pace.next_free() == 10
+    assert pace.wait() and clock.now == 10           # with no limit it still waits, as before
