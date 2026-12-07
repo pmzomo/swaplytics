@@ -629,8 +629,12 @@ What we read, all from the swap's own transaction:
 - What the route delivered, from Jupiter's records of each trade (`SwapEvent` and `SwapsEvent`): the amounts received
   in the token the route ends in, from trades that did not start in it.
 - Whether Jupiter took its platform fee: an app can set a fee rate that Jupiter does not charge. When it is charged,
-  Jupiter's instruction transfers exactly the delivered amount times the rate, rounded down, so we look for that
-  transfer and take it off.
+  Jupiter's instruction transfers exactly the delivered amount times the rate, rounded down, from the account that
+  collected the route's output to the fee account the instruction passes, right after its named accounts. We look for
+  that transfer between those two accounts and take it off. A transfer of the same size between other accounts is not
+  the fee. If those two accounts exchange another amount, or one of the older instructions sets a fee (no swap in our
+  sample paid one that way), the swap is not replayed. Of the 71 swaps in our sample with a fee rate, 33 paid it
+  exactly this way and 38 paid none.
 
 Because the replay needs no pool math, it also covers swaps whose cost we cannot measure: a route split between
 pools, or through pools we cannot read yet. Swaps through services we cannot read are never read for their cost, so

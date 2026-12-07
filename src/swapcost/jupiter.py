@@ -17,7 +17,9 @@ to be read. What we found on 90 real routed swaps, before writing this module:
 - Jupiter's events add up to what the destination account received in every swap where nothing else touched that
   account, except when Jupiter took its platform fee: then the account got the events' total less the fee, rounded down.
 - An app can set a platform fee without Jupiter charging it (no fee account). When it is charged, Jupiter's
-  instruction transfers exactly that amount, so we look for that transfer.
+  instruction transfers exactly that amount from the account that collected the route's output to the fee account
+  (FEE_PAID), so we look for that transfer between those two accounts. A transfer of the same size between other
+  accounts is not the fee.
 - Every swap delivered at least the quote less its limit, with the fee taken off when it was charged.
 Exact-out routes (a fixed amount to receive) and transactions that call Jupiter more than once are not replayed yet.
 """
@@ -60,6 +62,13 @@ AUTHORITY = {'route': 1, 'route_with_token_ledger': 1, 'shared_accounts_route': 
 DESTINATION_MINT = {'route': 5, 'route_with_token_ledger': 5, 'shared_accounts_route': 8,
                     'shared_accounts_route_with_token_ledger': 8, 'route_v2': 4, 'route_with_attestation': 4,
                     'shared_accounts_route_v2': 7, 'shared_accounts_route_with_attestation': 7}
+# The platform fee: (where the fee account is, where the fee is paid from). The newer "v2" instructions pass the fee
+# account right after their named accounts, and pay the fee from the account that collected the route's output: the
+# trader's own (route_v2) or Jupiter's (the shared accounts ones). All 33 real swaps in our sample that paid a fee did
+# exactly this, and none of the 38 that set a fee without paying it had such a transfer. The older instructions name a
+# platform_fee_account, but no swap in our sample paid one, so a fee set in one of them is not replayed.
+FEE_PAID = {'route_v2': (10, 2), 'route_with_attestation': (10, 2),
+            'shared_accounts_route_v2': (12, 4), 'shared_accounts_route_with_attestation': (12, 4)}
 
 REASONS = {
     'jupiter_several': 'This transaction called Jupiter more than once, so we cannot tell which limit was checked.',
@@ -70,6 +79,8 @@ REASONS = {
     'jupiter_mismatch': 'What the route delivered and Jupiter\'s limit did not fit together, so we do not replay it.',
     'jupiter_other_tokens': 'The Jupiter route in this transaction traded other tokens than this swap, so its limit is '
                             'not this swap\'s.',
+    'jupiter_fee_unchecked': "Your swap's Jupiter instruction sets a platform fee in a way we cannot check yet, so we "
+                             'do not know exactly what Jupiter compared with its quote.',
 }
 
 
@@ -168,8 +179,12 @@ def _legs(tx: dict[str, Any], index: int, only_route: bool) -> list[Leg]:
     return legs
 
 
-def _fee_charged(tx: dict[str, Any], index: int, amount: int, mint: str) -> bool:
-    """Whether Jupiter's instruction transferred exactly this platform fee, in the token received."""
+def _fee_charged(tx: dict[str, Any], index: int, amount: int, mint: str, fee_account: str,
+                 paid_from: str) -> bool | None:
+    """Whether Jupiter's instruction paid exactly this platform fee: a transfer of `amount`, in the token received,
+    from the account that collected the route's output to the fee account. A transfer of the same size between other
+    accounts is not the fee. None: those two accounts exchanged another amount, so we cannot tell."""
+    other = False
     for group in (tx.get('meta') or {}).get('innerInstructions') or []:
         if group.get('index') != index:
             continue
@@ -178,10 +193,13 @@ def _fee_charged(tx: dict[str, Any], index: int, amount: int, mint: str) -> bool
             if not isinstance(parsed, dict) or parsed.get('type') not in ('transfer', 'transferChecked'):
                 continue
             info = parsed.get('info') or {}
+            if info.get('source') != paid_from or info.get('destination') != fee_account:
+                continue
             value = info.get('amount') or (info.get('tokenAmount') or {}).get('amount')
             if value is not None and str(value).isdigit() and int(value) == amount and info.get('mint', mint) == mint:
                 return True
-    return False
+            other = True
+    return None if other else False
 
 
 def read_route(tx: dict[str, Any], wallet: str) -> Route | str | None:
@@ -220,9 +238,16 @@ def read_route(tx: dict[str, Any], wallet: str) -> Route | str | None:
     if not legs or not delivered or not quoted or slippage > 10_000:
         return 'jupiter_no_events' if not legs or not delivered else 'jupiter_unknown'
     charged = False
-    if fee:
-        cut = delivered * fee // 10_000
-        charged = _fee_charged(tx, index, cut, out_mint)
+    cut = delivered * fee // 10_000
+    if cut:
+        if name not in FEE_PAID:
+            return 'jupiter_fee_unchecked'
+        slot, source = FEE_PAID[name]
+        if len(accounts) > slot:  # with no fee account, no fee can be paid
+            found = _fee_charged(tx, index, cut, out_mint, accounts[slot], accounts[source])
+            if found is None:
+                return 'jupiter_fee_unchecked'
+            charged = found
         delivered -= cut if charged else 0
     route = Route(name, quoted, delivered, slippage, fee, charged, tuple(legs), out_mint, positive)
     if not route.passes(slippage):

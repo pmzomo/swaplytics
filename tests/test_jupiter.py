@@ -180,3 +180,68 @@ def test_a_route_that_traded_other_tokens_is_not_this_swaps():
         else 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
     Swap.paid_mint = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'
     assert report._route_for(tx, wallet, Swap()) == 'jupiter_other_tokens'
+
+
+# ------------------------------------------------------------------------------------- the platform fee
+TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
+
+
+def with_transfer(name, source, destination, amount):
+    """A real route, with one more token transfer inside Jupiter's instruction."""
+    tx, wallet = case(name)
+    index = next(i for i, ix in enumerate(tx['transaction']['message']['instructions'])
+                 if ix.get('programId') == PROGRAM and base58(ix['data'])[:8] in ROUTES)
+    group = next(g for g in tx['meta']['innerInstructions'] if g['index'] == index)
+    group['instructions'].append({'programId': TOKEN_PROGRAM, 'parsed': {'type': 'transfer', 'info': {
+        'source': source, 'destination': destination, 'authority': wallet, 'amount': str(amount)}}})
+    return tx, wallet
+
+
+def fee_cut(name):
+    route = read_route(*case(name))
+    total = sum(leg.received_amount for leg in route.legs
+                if leg.received == route.received and leg.paid != route.received)
+    return route, total * route.fee_bps // 10_000
+
+
+def test_a_transfer_the_size_of_the_fee_that_does_not_pay_the_fee_account_is_not_the_fee():
+    """The route sets a fee that was not charged. A transfer of exactly that amount, between two other accounts,
+    must not be taken for it."""
+    route, cut = fee_cut('v2_fee_not_charged')
+    accounts = route_step(case('v2_fee_not_charged')[0])['accounts']
+    tx, wallet = with_transfer('v2_fee_not_charged', accounts[2], accounts[20 if len(accounts) > 20 else 3], cut)
+    again = read_route(tx, wallet)
+    assert isinstance(again, Route) and not again.fee_charged and again.delivered == route.delivered
+
+
+def test_the_fee_is_the_transfer_from_the_routes_output_to_the_fee_account():
+    """With the right transfer, the same route counts as charged: exactly the fee, from the account that collected the
+    output (the trader's, in route_v2) to the account right after the named ones."""
+    route, cut = fee_cut('v2_fee_not_charged')
+    accounts = route_step(case('v2_fee_not_charged')[0])['accounts']
+    tx, wallet = with_transfer('v2_fee_not_charged', accounts[2], accounts[10], cut)
+    again = read_route(tx, wallet)
+    assert again.fee_charged and again.delivered == route.delivered - cut
+
+
+@pytest.mark.parametrize('name', ['v2_fee_charged', 'shared_shared_accounts_route_v2'])
+def test_real_fees_paid_from_the_routes_output_to_the_fee_account_are_found(name):
+    route, cut = fee_cut(name)
+    assert route.fee_charged and cut > 0
+
+
+def test_another_amount_between_the_output_and_the_fee_account_cannot_be_read():
+    _, cut = fee_cut('v2_fee_not_charged')
+    accounts = route_step(case('v2_fee_not_charged')[0])['accounts']
+    tx, wallet = with_transfer('v2_fee_not_charged', accounts[2], accounts[10], cut + 1)
+    assert read_route(tx, wallet) == 'jupiter_fee_unchecked'
+
+
+def test_a_fee_set_in_an_older_instruction_is_not_replayed():
+    """No swap in our sample paid a fee through the older instructions, so we do not guess how they pay it."""
+    tx, wallet = case('v1')
+    step = route_step(tx)
+    data = bytearray(base58(step['data']))
+    data[-1] = 50                                                    # platform_fee_bps, the last byte in v1
+    step['data'] = encode(bytes(data))
+    assert read_route(tx, wallet) == 'jupiter_fee_unchecked'
