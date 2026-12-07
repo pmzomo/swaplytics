@@ -22,8 +22,9 @@ def test_npm_runs_the_same_files():
 def test_every_javascript_test_file_passes():
     files = sorted(str(path.relative_to(PROJECT).as_posix()) for path in PROJECT.glob(PATTERN))
     assert files
-    done = subprocess.run(['node', '--test', *files], cwd=PROJECT, capture_output=True, text=True, encoding='utf-8',
-                          timeout=180, check=False)
+    # TAP output on every machine: Node picks another format by itself where the output is not a terminal
+    done = subprocess.run(['node', '--test', '--test-reporter=tap', *files], cwd=PROJECT, capture_output=True,
+                          text=True, encoding='utf-8', timeout=180, check=False)
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-2000:]
     ran = re.search(r'^# tests (\d+)$', done.stdout, re.MULTILINE)
     assert ran and int(ran.group(1)) > 0
