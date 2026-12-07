@@ -23,7 +23,7 @@ You never connect a wallet or sign anything. Swaplytics only reads public data.
   or been refused (a missed trade, never "money saved")? It replays the trade on the pool's own records at the moment
   the trader's app most likely showed the price. When the trader's own limit is exactly a round setting from one
   moment's price, that is the moment the app used. Otherwise two moments are shown, and a setting where they disagree
-  "depends". Swaps through routers and Orca pools are marked as not replayed, with the reason.
+  "depends". When only one moment can be replayed and nothing shows the app used it, the result is "not known". Swaps through routers and Orca pools are marked as not replayed, with the reason.
 - **What to do next:** the three suggestions worth most, such as trading less at once in a small pool (with the amount
   that would have moved it by 1%), using a deeper pool that CoinGecko lists for the same tokens, or setting a tighter
   price limit. Each comes from one rule, written down in advance.
@@ -131,8 +131,8 @@ block pushed it against them. Details are in [docs/HOW_IT_WORKS.md](docs/HOW_IT_
 
 The limit replay was checked on 150 swaps from the same sample that called PumpSwap directly: 131 could be replayed. For
 25 of them, the trader's own limit was exactly a round setting from one moment's price (24 from just before the block),
-which shows the price their app used. With a 1% limit, 94 would have gone through, 14 would have been refused, and 23
-depend on how old the app's price was. See [section 16](docs/HOW_IT_WORKS.md#16-what-a-tighter-limit-would-have-done).
+which shows the price their app used. With a 1% limit, 94 would have gone through, 8 would have been refused, 23
+depend on how old the app's price was, and 6 are not known (only one moment could be replayed). See [section 16](docs/HOW_IT_WORKS.md#16-what-a-tighter-limit-would-have-done).
 
 ## Limits
 

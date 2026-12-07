@@ -20,8 +20,14 @@ used, and the replay uses it alone. Settings above 50% are left out, because a l
 nothing about when the app checked the price. This rule was written after looking at real swaps, not before: of 131
 swaps in the final test's sample that called PumpSwap directly and could be replayed, the limit was exactly a round
 setting from the price just before the block for 22, from the earlier price for 1, from both for 2 (nobody traded in
-between), and from neither for the other 106, whose app used another moment or another kind of setting. When neither
+between), and from neither for the other 106, whose app used another moment or another kind of setting (6 of them
+could be replayed at only one moment, so their results are not known). When neither
 matches, both moments are shown, and a setting where they disagree "depends" on how old the app's price was.
+
+Sometimes only one moment can be replayed: the trades in the swap's block could not be read, or the pool was too small
+at one moment for this trade. Unless the trader's own limit shows that this moment was the app's price, the results are
+then "not known": the other moment could have said anything. What the one moment says is still shown, as what would
+have happened if the app had used that price.
 
 For each moment, "needed" is how much worse the trade was when it ran than at that moment. A limit at least that big
 lets the swap through; a smaller one refuses it. A refused swap is a missed trade, never money saved: nobody can know
@@ -69,8 +75,18 @@ class Replay:
     def chosen(self) -> tuple[Moment, ...]:
         return tuple(m for m in self.moments if self.used is None or m.name == self.used)
 
+    @property
+    def known(self) -> bool:
+        """Whether the results cover the app's price: it was found, or both moments were replayed."""
+        return self.used is not None or len(self.moments) == 2
+
     def result(self, setting: Decimal) -> str:
-        """'through', 'refused', or 'depends' on which moment the app used."""
+        """'through', 'refused', 'depends' on which moment the app used, or 'unknown' when only one moment was
+        replayed and nothing shows that the app used it."""
+        return self.seen(setting) if self.known else 'unknown'
+
+    def seen(self, setting: Decimal) -> str:
+        """What the moments replayed say, whether or not they include the app's price."""
         through = {max(m.needed, Decimal(0)) <= setting for m in self.chosen}
         return 'through' if through == {True} else 'refused' if through == {False} else 'depends'
 

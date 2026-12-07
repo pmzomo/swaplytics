@@ -549,7 +549,10 @@ least to receive. Apps use settings like 1% or 5%. When the setting is exactly 0
 to 50% (to within 0.0001%) at one moment and not the other, that moment is the price the app used, and the replay uses
 it alone. Settings above 50% are left out, because a limit of 100% (no limit at all) says nothing about the moment.
 When neither or both match with different prices, both moments are shown, and a setting where they disagree "depends
-on how old your app's price was".
+on how old your app's price was". When only one moment can be replayed (the trades in the swap's block could not be
+read, or the pool was too small for the trade at the other moment) and the limit does not show that it was the app's
+price, every setting is "not known": the other moment could have said anything. The page still says what the one moment
+would give, as what would have happened if the app had used that price.
 
 We wrote this rule after looking at real swaps, not before. First, a probe compared the two moments on 125 direct
 PumpSwap swaps: the moment just before the block gave an exactly round setting far more often than the moment 10
@@ -563,14 +566,18 @@ sample (cached reads):
 | Replayed | 131 |
 | The limit showed the moment: just before the block | 24 (22, plus 2 where nobody traded in between) |
 | The limit showed the moment: 10 seconds earlier | 1 |
-| Neither moment, so both are shown | 106 |
+| Neither moment, so both are shown | 100 |
+| Only one moment could be replayed, and the limit did not show it | 6 |
 
-| Limit | Went through | Refused | Depends |
-|---:|---:|---:|---:|
-| 0.5% | 87 | 17 | 27 |
-| 1% | 94 | 14 | 23 |
-| 2% | 105 | 10 | 16 |
-| 3% | 109 | 10 | 12 |
+| Limit | Went through | Refused | Depends | Not known |
+|---:|---:|---:|---:|---:|
+| 0.5% | 87 | 11 | 27 | 6 |
+| 1% | 94 | 8 | 23 | 6 |
+| 2% | 105 | 4 | 16 | 6 |
+| 3% | 109 | 4 | 12 | 6 |
+
+A review of the code found that the first version reported those 6 swaps as definitely refused, from the one moment it
+could see. They are now "not known".
 
 One example from the sample shows why the moment matters: a limit of exactly 5.0000% from the price just before the
 block, and trades in that same block that made the swap 3.41% worse before it ran. Every setting from 0.5% to 3% would

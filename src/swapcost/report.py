@@ -459,7 +459,7 @@ def _add_movement(row: dict[str, Any], m: Measured, movement: Movement | NoMovem
     row['movement'] = {'reason': reason, 'message': MOVE_REASONS[reason]}
 
 
-RESULTS = ('through', 'refused', 'depends')
+RESULTS = ('through', 'refused', 'depends', 'unknown')
 
 
 def needed_text(needed: Decimal) -> str:
@@ -482,7 +482,9 @@ def _add_replay(row: dict[str, Any], found: Replay | NoReplay, replays: dict[str
                         'better': plain(-moment.needed * 100, 4) if moment.needed < 0 else None,
                         'setting': None if setting is None else plain(setting * 100)})
     row['replay'] = {'used': found.used, 'seconds': found.seconds, 'moments': moments,
-                     'results': [{'limit': plain(s * 100), 'result': found.result(s)} for s in SETTINGS]}
+                     'known': found.known,
+                     'results': [{'limit': plain(s * 100), 'result': found.result(s), 'seen': found.seen(s)}
+                                 for s in SETTINGS]}
     replays['replayed'] += 1
     replays['identified'] += found.used is not None
     for setting in SETTINGS:

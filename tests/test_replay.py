@@ -1,5 +1,6 @@
 """Limit replay: what tighter price limits would have done to a swap, from the pool's own records."""
 import base64
+from collections import Counter
 from decimal import Decimal as D
 from decimal import localcontext
 
@@ -8,7 +9,7 @@ import pytest
 from swapcost.exact import PUMPSWAP, read_fill
 from swapcost.movement import Movement, NoMovement
 from swapcost.replay import BLOCK, EARLIER, SETTINGS, NoReplay, Replay, outcome, replay, round_setting
-from swapcost.report import needed_text
+from swapcost.report import _add_replay, needed_text
 from swapcost.swaps import SOL
 
 from .test_exact import EFFECTIVE, HIGH, LOW, POOL, TOKEN, TOKENS, buy, ceil, key, orca, orca_tx, pump_tx, sell
@@ -125,10 +126,39 @@ def test_trades_in_the_same_block_count_at_both_moments():
     assert [found.result(s) for s in SETTINGS] == ['refused', 'refused', 'refused', 'through']
 
 
-def test_only_the_earlier_moment_when_the_block_could_not_be_read():
+def test_one_moment_that_the_limit_does_not_identify_gives_no_result():
+    """The block could not be read, so only the earlier price is known, and the limit (3.7%) does not show that the
+    app used it. The block moment could have let the swap through, so no setting has a result: only what the earlier
+    price alone would give."""
     found = replay(most_buy(TOTAL * 1037 // 1000), moved(block_state=None))
-    assert [m.name for m in found.moments] == [EARLIER] and found.used is None
+    assert [m.name for m in found.moments] == [EARLIER] and found.used is None and not found.known
+    assert [found.result(s) for s in SETTINGS] == ['unknown'] * 4
+    assert [found.seen(s) for s in SETTINGS] == ['refused'] * 4      # it needed about 4.1% from the earlier price
+
+
+def test_one_moment_that_the_limit_identifies_gives_a_result():
+    """The block could not be read, but the limit is exactly 5% from the earlier price: that was the app's price."""
+    with localcontext() as context:
+        context.prec = 60
+        limit = int((TOTAL / (1 + needed_for(EARLIER_POOL)) * D('1.05')).to_integral_value())
+    found = replay(most_buy(limit), moved(block_state=None))
+    assert found.used == EARLIER and found.known
     assert [found.result(s) for s in SETTINGS] == ['refused'] * 4
+
+
+def test_only_the_block_moment_when_the_pool_was_too_small_earlier():
+    """Earlier, the pool held fewer tokens than this buy wanted, so only the block moment is replayed."""
+    unmatched = replay(most_buy(TOTAL * 1037 // 1000), moved(state=(WANTED, EFFECTIVE)))
+    assert [m.name for m in unmatched.moments] == [BLOCK] and unmatched.used is None
+    assert [unmatched.result(s) for s in SETTINGS] == ['unknown'] * 4
+    assert [unmatched.seen(s) for s in SETTINGS] == ['through'] * 4
+    matched = replay(most_buy(), moved(state=(WANTED, EFFECTIVE)))    # exactly 2% from the block's price
+    assert matched.used == BLOCK and [matched.result(s) for s in SETTINGS] == ['through'] * 4
+
+
+def test_two_moments_always_give_a_result():
+    found = replay(most_buy(TOTAL * 1037 // 1000), moved())
+    assert found.known and 'unknown' not in {found.result(s) for s in SETTINGS}
 
 
 @pytest.mark.parametrize('limit', [TOTAL * 2, 10 ** 18])
@@ -164,3 +194,13 @@ def test_round_settings():
     assert round_setting(D('0.0200000001')) == D('0.02') and round_setting(D('0.021')) is None
     assert round_setting(D('0.001')) == D('0.001') and round_setting(D('0.5')) == D('0.5')
     assert round_setting(D('1')) is None and round_setting(D('0.0025')) is None
+
+
+def test_the_report_counts_one_moment_replays_as_not_known_and_keeps_what_the_moment_says():
+    replays = {'replayed': 0, 'identified': 0, 'not': Counter(), 'settings': {s: Counter() for s in SETTINGS}}
+    row = {}
+    _add_replay(row, replay(most_buy(TOTAL * 1037 // 1000), moved(block_state=None)), replays)
+    assert row['replay']['known'] is False and [m['name'] for m in row['replay']['moments']] == ['earlier']
+    assert [(r['result'], r['seen']) for r in row['replay']['results']] == [('unknown', 'refused')] * 4
+    assert replays['replayed'] == 1 and replays['identified'] == 0
+    assert all(replays['settings'][s] == Counter({'unknown': 1}) for s in SETTINGS)

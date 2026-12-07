@@ -59,7 +59,7 @@
 
   <h2 id="limit">Your price limit (slippage)</h2>
   <p>When you swap, your app sets a limit: the worst price you will accept. If the price is worse, the swap fails
-    instead. A wide limit lets the price move a long way against you, which is exactly what bots look for. We show how
+    instead. A wide limit lets the price move a long way against you before your swap runs. We show how
     much worse your swap could have gone and still gone through.</p>
   <p>We only show it when your wallet called the pool's program directly, because then that program checked your limit.
     When an app goes through a router, such as Jupiter, the router checks its own limit and gives the pool one that says
@@ -83,7 +83,8 @@
   <p>Your own limit often settles it. Apps use settings like 1% or 5%. When your limit is exactly such a setting from
     one moment's price (to 0.0001%) and not from the other's, that moment is the price your app used, and the replay
     uses it alone. When it is not, a setting where the two moments disagree shows as "depends on how old your app's
-    price was".</p>
+    price was". When only one moment can be replayed, and your limit does not show that your app used it, each setting
+    is "not known", with what that one moment would have given.</p>
   <p>A refused swap is a <strong>missed trade</strong>, never money saved: you keep what you paid with, Solana usually
     still charges the network fee, and nobody knows what the price did next. We replay the trades that really happened;
     with a different limit, other traders might have acted differently. Swaps through a router, such as Jupiter, are not
@@ -253,7 +254,7 @@
       the 10 largest swaps in a report, and only for swaps through a single pool.</li>
     <li><strong>The price your app showed you.</strong> We do not know exactly when you saw it, so market movement assumes
       about 10 seconds before your swap. The limit replay uses your own limit to find it when it can, and otherwise
-      shows two moments.</li>
+      shows two moments, or says the result is not known.</li>
     <li><strong>Whether another app or route was cheaper.</strong> We do not know what they would have offered at that
       moment.</li>
     <li><strong>Failed transactions.</strong> CoinGecko only lists swaps that went through, so the network fees of failed
@@ -277,8 +278,9 @@
       trader in the seconds before the swap. In 7, trades in the same block pushed it against them.</li>
     <li>The limit replay, on 150 swaps from the same sample that called PumpSwap directly: 131 could be replayed, and the
       other 19 could not look back far enough. For 24, the trader's own limit was exactly a round setting from the price
-      just before the block, and for 1 from the earlier price. With a 1% limit, 94 of the 131 would have gone through, 14
-      would have been refused, and 23 depend on how old the app's price was. We wrote the rule for finding the price an
+      just before the block, and for 1 from the earlier price. With a 1% limit, 94 of the 131 would have gone through, 8
+      would have been refused, 23 depend on how old the app's price was, and 6 are not known, because only one moment
+      could be replayed. We wrote the rule for finding the price an
       app used after looking at these swaps, not before.</li>
     <li>For the final test, we wrote the rules down before collecting any data. The sample of 800 transactions comes from
       pools and wallets we did not use during development. It is split into two halves, and the second half stayed

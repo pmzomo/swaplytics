@@ -5,7 +5,8 @@ would notice:
 - size:   the swap's price impact was at least 1% of what it was worth. Trading less at once in that pool costs less.
 - pool:   CoinGecko lists another pool for the same two tokens today, with at least 3 times the money and at least
           $10,000. A deeper pool moves less for the same swap.
-- limit:  the swap would still have gone through at a price at least 10% worse. Bots look for wide limits like this.
+- limit:  the swap would still have gone through at a price at least 10% worse. A wide limit lets other trades
+          push the price against the trader.
 - block:  trades in the same block, just before the swap, pushed the price at least 0.1% against it.
 - moving: the price moved at least 2% against the trader in the 10 seconds before the swap.
 - app:    at least 0.5% of the swap went somewhere other than the pool, such as a trading app's fee.

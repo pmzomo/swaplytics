@@ -169,6 +169,8 @@ summary { cursor: pointer; color: var(--ink-2); font-size: 14px; font-weight: 60
 .replay { list-style: none; margin: 8px 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .replay li { padding: 8px 10px; border-radius: 8px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); font-size: 13px; line-height: 1.35; }
 .replay strong { display: block; font-size: 15px; }
+.replay span { display: block; }
+.replay span.small { font-size: 12px; margin-top: 2px; }
 .replay .bad { background: var(--bad-bg); color: var(--bad-ink); box-shadow: none; }
 .replay .warn { background: var(--warn-bg); color: var(--warn-ink); box-shadow: none; }
 .replay-summary { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
