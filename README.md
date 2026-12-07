@@ -170,11 +170,12 @@ depend on how old the app's price was, and 6 are not known (only one moment coul
 - Each visitor can start a few reports a minute, and only a few run at once. A report stops when its page is closed.
 - Pages only run their own scripts, and everything from CoinGecko or Solana is shown as text, never as HTML.
 
-## Built with
+## APIs and libraries used
 
 - [CoinGecko API](https://www.coingecko.com/en/api): wallet trades, pools, token names and prices.
-- [chainkit](https://github.com/pmzomo/chainkit) (`solana-chainkit` on PyPI), an open source Solana library that Peter
-  Nzomo also wrote, for talking to Solana's servers.
+- [chainkit](https://github.com/pmzomo/chainkit) (`solana-chainkit` on PyPI): our own open source Solana library,
+  developed and published separately before the hackathon (0.1.0 on 25 November 2026). Used here for
+  talking to Solana's servers.
 - [solders](https://github.com/kevinheavey/solders), [FastAPI](https://fastapi.tiangolo.com),
   [Requests](https://requests.readthedocs.io) and [Uvicorn](https://www.uvicorn.org).
 
