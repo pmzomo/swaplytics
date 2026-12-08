@@ -1,5 +1,6 @@
 // Swaplytics. Everything from CoinGecko or Solana is shown with textContent, never as HTML.
 import { amount, cell, dollars, dollarsAtLeast, fixed, percent, placesFor, price, shares, short, when } from './format.js';
+import { POLL_WAIT, followReport, lost } from './poll.js';
 
 const SOL = 'So11111111111111111111111111111111111111112';
 const PARTS = [
@@ -25,13 +26,11 @@ const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 let report = null;
 let polling = null;
 let following = 0;
-// How long one request may take. Starting a report and asking how it is going are quick on the site's side, so a
-// request that takes longer has hung: it is given up and, when asking how it is going, asked again.
+// How long starting a report may take. It is quick on the site's side, so a request that takes longer has hung and is
+// given up. Asking how a report is going has its own, shorter wait (see poll.js).
 const QUICK_WAIT = 30_000;
-// A poll waits less: the site stops a report nobody has asked about for 30 seconds, so a hung poll is asked again well
-// before that.
-const POLL_WAIT = 10_000;
-const lost = (error) => error instanceof TypeError || error?.name === 'TimeoutError' || error?.name === 'AbortError';
+// A part after "#" that names an element on the page, such as "#main", is a jump within the page, never a report link.
+const jumpsWithin = (hash) => hash.length > 1 && document.getElementById(hash.slice(1)) !== null;
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -171,10 +170,15 @@ async function start(event) {
   }
   const button = $('#ask button[type=submit]');
   button.disabled = true;
+  // The newest request wins: a report being followed stops here, and this one is dropped if Back, Cancel or another
+  // report link comes before the site answers.
+  following += 1;
+  const asked = following;
   try {
     const response = await fetch('/api/reports', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ wallet, days }), signal: AbortSignal.timeout(QUICK_WAIT) });
     const answer = await response.json().catch(() => ({}));
+    if (asked !== following) return;
     if (!response.ok) throw new Error(answer.error || 'Something went wrong. Please try again.');
     history.replaceState(null, '', `#${new URLSearchParams({ wallet, days })}`);
     show('working');
@@ -182,6 +186,8 @@ async function start(event) {
     $('#working-title').focus();
     follow(answer.id);
   } catch (error) {
+    if (asked !== following) return;
+    show('start');
     alertText(lost(error) ? 'We could not reach the site in time. Please check your connection and try again.'
       : error.message);
   } finally {
@@ -204,38 +210,13 @@ function progress({ step, done, total }) {
 function follow(id) {
   following += 1;
   const mine = following;
-  let failures = 0;
-  const ask = async () => {
-    if (mine !== following) return;
-    try {
-      const response = await fetch(`/api/reports/${encodeURIComponent(id)}`,
-        { signal: AbortSignal.timeout(POLL_WAIT) });
-      // An answer that is not ours, such as a proxy's error page while the site restarts, is asked again too.
-      const answer = await response.json().catch(() => { throw new TypeError('not an answer from the site'); });
-      if (mine !== following) return;
-      if (!response.ok) throw new Error(answer.error || 'This report has expired. Please start a new one.');
-      failures = 0;
-      if (answer.state === 'working') {
-        progress(answer);
-        polling = setTimeout(ask, 1000);
-        return;
-      }
-      polling = null;
-      if (answer.state === 'done') render(answer.report);
-      else { show('start'); alertText(answer.error); }
-    } catch (error) {
-      if (mine !== following) return;
-      failures += 1;
-      if (lost(error) && failures < 5) {
-        polling = setTimeout(ask, 2000);
-        return;
-      }
-      polling = null;
-      show('start');
-      alertText(lost(error) ? 'We lost the connection to the site. Please try again.' : error.message);
-    }
-  };
-  ask();
+  followReport(() => fetch(`/api/reports/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(POLL_WAIT) }), {
+    later: (ask, wait) => { polling = setTimeout(ask, wait); },
+    isCurrent: () => mine === following,
+    progress,
+    done: (data) => { polling = null; render(data); },
+    failed: (text) => { polling = null; show('start'); alertText(text); },
+  });
 }
 
 // Stopping asking is enough: the server stops the report when nobody has asked about it for 30 seconds.
@@ -761,9 +742,9 @@ function download() {
 $('#next').addEventListener('click', (event) => {
   const target = event.target.closest('[data-open]');
   if (!target) return;
+  event.preventDefault();  // never by changing the address, which holds the report link
   const row = document.getElementById(`tx-${target.dataset.open}`);
   if (!row) return;
-  event.preventDefault();
   row.querySelector('details').open = true;
   row.scrollIntoView({ block: 'start' });
 });
@@ -778,6 +759,13 @@ $('#again').addEventListener('click', () => {
   $('#wallet').focus();
 });
 
+// "Skip to content" moves to the main part without changing the address, which holds the report link.
+document.querySelector('a.skip')?.addEventListener('click', (event) => {
+  event.preventDefault();
+  $('#main').tabIndex = -1;
+  $('#main').focus();
+});
+
 // A link can start a report: /#wallet=<address>&days=7. Browsers do not send the part after "#" when they open a page,
 // and the report is asked for with the address in the body of the request, so the address is never in an address that
 // a web server logs.
@@ -789,5 +777,11 @@ function fromLink() {
   if (['1', '7', '30'].includes(options.get('days'))) $(`#d${options.get('days')}`).checked = true;
   $('#ask').requestSubmit();
 }
-window.addEventListener('hashchange', fromLink);
+// The address leads: a report link starts that report, and an address without one (Back, or the address edited) goes
+// back to the form, as Cancel does. A jump within the page changes nothing.
+window.addEventListener('hashchange', () => {
+  if (jumpsWithin(location.hash)) return;
+  if (new URLSearchParams(location.hash.slice(1)).get('wallet')) fromLink();
+  else stop();
+});
 fromLink();
