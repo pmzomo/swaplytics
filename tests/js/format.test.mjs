@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { amount, cell, dollars, dollarsAtLeast, fixed, group, percent, placesFor, price, round, shares } from '../../src/swapcost/static/format.js';
+import { amount, cell, datesText, dollars, dollarsAtLeast, fixed, group, percent, placesFor, price, round, shares } from '../../src/swapcost/static/format.js';
 
 test('round works on the text, half up, and keeps every whole digit', () => {
   assert.equal(round('1.005', 2), '1.01');
@@ -80,4 +80,9 @@ test('a spreadsheet never runs a cell as a formula', () => {
   assert.equal(cell('12.5'), '"12.5"');
   assert.equal(cell(null), '""');
   assert.equal(cell('Orca pool'), '"Orca pool"');
+});
+
+test('chosen dates are shown as UTC days, whatever the time zone of the computer', () => {
+  assert.equal(datesText({ first: '2026-12-08', last: '2026-12-14' }), 'from 8 Dec 2026 to 14 Dec 2026 (UTC)');
+  assert.equal(datesText({ first: '2026-12-10', last: '2026-12-10' }), 'on 10 Dec 2026 (UTC)');
 });

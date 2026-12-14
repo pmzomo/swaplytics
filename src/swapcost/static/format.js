@@ -101,4 +101,9 @@ export function cell(value) {
 }
 
 export const short = (address) => `${address.slice(0, 4)}…${address.slice(-4)}`;
+// Chosen dates in words. The days are in UTC, as everywhere in a report.
+const day = (text) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+  .format(new Date(`${text}T00:00:00Z`));
+export const datesText = ({ first, last }) => (first === last ? `on ${day(first)} (UTC)`
+  : `from ${day(first)} to ${day(last)} (UTC)`);
 export const when = (iso) => (iso ? `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC` : 'time unknown');

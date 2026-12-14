@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from swapcost.chain import ChainError
 from swapcost.gecko import GeckoError
-from swapcost.report import ReportError
+from swapcost.report import Dates, ReportError
 from swapcost.web import GONE, KEEP, MAX_BODY, Jobs, Limiter, Settings, Shield, create_app, load_env
 
 WALLET = 'So11111111111111111111111111111111111111112'  # any valid address
@@ -296,3 +296,28 @@ def test_env_file_never_replaces_what_is_set(tmp_path, monkeypatch):
     assert os.environ['SWAPCOST_A'] == 'from file'
     assert os.environ['SWAPCOST_B'] == 'already set'
     load_env(tmp_path / 'missing')
+
+
+def test_chosen_dates_reach_the_report():
+    seen = []
+    client = client_for(lambda wallet, period, progress: seen.append(period) or {})
+    ask = {'wallet': WALLET, 'first': '2026-01-05', 'last': '2026-01-07'}
+    assert finished(client, client.post('/api/reports', json=ask).json()['id'])['state'] == 'done'
+    assert seen == [Dates('2026-01-05', '2026-01-07')]
+
+
+@pytest.mark.parametrize(('period', 'shown'), [
+    ({'first': '2026-01-07', 'last': '2026-01-05'}, 'The end date is before the start date.'),
+    ({'first': '2026-01-01', 'last': '2026-01-31'}, 'Choose up to 30 days.'),
+    ({'first': '2026-01-01', 'last': '2999-01-01'}, 'The end date is in the future. Dates are in UTC.'),
+    ({'first': 'yesterday', 'last': '2026-01-05'}, 'Choose a start date and an end date.'),
+    ({'first': '2026-01-01'}, 'Please paste a Solana wallet address and choose a period.'),
+    ({'days': 7, 'first': '2026-01-01', 'last': '2026-01-02'},
+     'Please paste a Solana wallet address and choose a period.'),
+    ({}, 'Please paste a Solana wallet address and choose a period.'),
+])
+def test_wrong_dates_are_refused_before_any_work(period, shown):
+    ran = []
+    client = client_for(lambda *a: ran.append(a) or {}, starts_per_minute=50)
+    answer = client.post('/api/reports', json={'wallet': WALLET, **period})
+    assert (answer.status_code, answer.json(), ran) == (422, {'error': shown}, [])

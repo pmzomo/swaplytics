@@ -28,7 +28,7 @@ from . import __version__
 from .cache import Cache
 from .chain import SERVERS, Chain, ChainError
 from .gecko import Gecko, GeckoError
-from .report import DAYS, ReportError, Stopped, build, check_wallet
+from .report import Dates, Period, ReportError, Stopped, build, check_wallet, times
 
 STATIC = Path(__file__).parent / 'static'
 KEEP = 600        # seconds a finished report stays in memory
@@ -81,7 +81,7 @@ class Busy(Exception):
 @dataclass
 class Job:
     wallet: str
-    days: int
+    period: Period
     asked: float
     state: str = 'working'
     step: str = 'trades'
@@ -93,7 +93,7 @@ class Job:
 
 
 class Jobs:
-    def __init__(self, run: Callable[[str, int, Callable[[str, int, int], None]], dict[str, Any]], at_once: int,
+    def __init__(self, run: Callable[[str, Period, Callable[[str, int, int], None]], dict[str, Any]], at_once: int,
                  clock: Callable[[], float] = time.monotonic):
         self.run, self.clock = run, clock
         self._jobs: dict[str, Job] = {}
@@ -106,12 +106,12 @@ class Jobs:
             for name in [n for n, j in self._jobs.items() if j.state != 'working' and now - j.finished > KEEP]:
                 del self._jobs[name]
 
-    def start(self, wallet: str, days: int) -> str:
+    def start(self, wallet: str, period: Period) -> str:
         self._tidy()
         if not self._slots.acquire(blocking=False):
             raise Busy
         name = secrets.token_urlsafe(18)
-        job = Job(wallet, days, self.clock())
+        job = Job(wallet, period, self.clock())
         with self._lock:
             self._jobs[name] = job
         try:
@@ -128,7 +128,7 @@ class Jobs:
             job.step, job.done, job.total = step, done, total
 
         try:
-            job.result, job.state = self.run(job.wallet, job.days, progress), 'done'
+            job.result, job.state = self.run(job.wallet, job.period, progress), 'done'
         except Stopped:
             job.state, job.error = 'stopped', 'The report stopped because the page was closed.'
         except (ReportError, GeckoError, ChainError) as exc:
@@ -219,8 +219,18 @@ class Shield:
 
 
 class Ask(BaseModel):
+    """Either `days`, or both dates. Dates are written as 2026-12-31, and both days are included."""
     wallet: str = Field(max_length=60)
-    days: int
+    days: int | None = None
+    first: str | None = Field(default=None, max_length=10)
+    last: str | None = Field(default=None, max_length=10)
+
+    def period(self) -> Period:
+        if self.days is not None and self.first is None and self.last is None:
+            return self.days
+        if self.days is None and self.first is not None and self.last is not None:
+            return Dates(self.first, self.last)
+        raise ReportError('Please paste a Solana wallet address and choose a period.')
 
 
 def create_app(settings: Settings | None = None, run: Callable[..., dict[str, Any]] | None = None) -> FastAPI:
@@ -229,8 +239,8 @@ def create_app(settings: Settings | None = None, run: Callable[..., dict[str, An
         cache = Cache(settings.cache)
         gecko, chain = Gecko(settings.key, cache), Chain(settings.servers, cache)
 
-        def run(wallet: str, days: int, progress: Callable[[str, int, int], None]) -> dict[str, Any]:
-            return build(gecko, chain, wallet, days, progress=progress)
+        def run(wallet: str, period: Period, progress: Callable[[str, int, int], None]) -> dict[str, Any]:
+            return build(gecko, chain, wallet, period, progress=progress)
 
         @asynccontextmanager
         async def lifespan(_app: FastAPI):  # type: ignore[no-untyped-def]
@@ -259,14 +269,13 @@ def create_app(settings: Settings | None = None, run: Callable[..., dict[str, An
 
     @app.post('/api/reports')
     def start(ask: Ask) -> JSONResponse:
-        if ask.days not in DAYS:
-            return JSONResponse({'error': 'Choose 1, 7 or 30 days.'}, 422)
         try:
-            wallet = check_wallet(ask.wallet)
+            wallet, period = check_wallet(ask.wallet), ask.period()
+            times(period, time.time())  # dates that cannot be used are refused before any work
         except ReportError as exc:
             return JSONResponse({'error': str(exc)}, 422)
         try:
-            name = jobs.start(wallet, ask.days)
+            name = jobs.start(wallet, period)
         except Busy:
             return JSONResponse({'error': 'We are making other reports right now. Please try again in a minute.'}, 503)
         return JSONResponse({'id': name}, 202)

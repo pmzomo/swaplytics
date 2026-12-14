@@ -8,7 +8,7 @@ from swapcost import report
 from swapcost.exact import CURVE_HELD_BACK, PUMPFUN
 from swapcost.exact import PUMPSWAP as PUMP_PROGRAM
 from swapcost.gecko import Leg, Token, TooMany
-from swapcost.report import Measured, ReportError, Skipped, Stopped, build, measure, route, together
+from swapcost.report import Dates, Measured, ReportError, Skipped, Stopped, build, measure, route, times, together
 from swapcost.swaps import SOL
 
 from .test_exact import (
@@ -410,3 +410,39 @@ def test_a_swap_that_was_not_checked_says_why():
     assert result['summary']['movement'] == {'checked': 0, 'big': 0, 'pushed': 0, 'against': None, 'favour': None,
                                              'pushed_usd': None}
     assert result['swaps'][0]['replay']['reason'] == 'before' and result['summary']['replay']['not'] == {'before': 1}
+
+
+# ------------------------------------------------------------------------------------- chosen dates
+DAY_OF_T = 1_789_948_800   # 2026-09-21 00:00 UTC, the day of T and NOW
+
+
+def test_chosen_dates_are_whole_utc_days_and_both_are_included():
+    gecko = FakeGecko(legs())
+    result = run(gecko, FakeChain({'sig': buy_tx()}), days=Dates('2026-09-18', '2026-09-20'))
+    assert gecko.calls[0] == ('trades', WALLET, DAY_OF_T - 3 * 86_400, DAY_OF_T, 200)
+    assert result['days'] is None and result['dates'] == {'first': '2026-09-18', 'last': '2026-09-20'}
+    assert (result['from'], result['to']) == ('2026-09-18T00:00:00Z', '2026-09-21T00:00:00Z')
+    assert run(FakeGecko(legs()), FakeChain({'sig': buy_tx()}))['dates'] is None
+
+
+def test_today_ends_ten_minutes_ago():
+    assert times(Dates('2026-09-21', '2026-09-21'), NOW) == (DAY_OF_T, NOW - 600)
+    with pytest.raises(ReportError, match='only just started'):
+        times(Dates('2026-09-21', '2026-09-21'), DAY_OF_T + 600)
+    assert times(Dates('2026-09-21', '2026-09-21'), DAY_OF_T + 601) == (DAY_OF_T, DAY_OF_T + 1)
+
+
+def test_the_longest_period_is_what_coingecko_allows():
+    start, end = times(Dates('2026-08-01', '2026-08-30'), NOW)
+    assert end - start == 30 * 86_400  # CoinGecko refuses one second more
+    with pytest.raises(ReportError, match='up to 30 days'):
+        times(Dates('2026-08-01', '2026-08-31'), NOW)
+
+
+@pytest.mark.parametrize(('first', 'last', 'shown'), [
+    ('2026-09-20', '2026-09-19', 'before the start'), ('2026-09-20', '2026-09-22', 'in the future'),
+    ('', '2026-09-20', 'Choose a start date'), ('2026-02-30', '2026-03-01', 'Choose a start date'),
+    ('20260901', '20260902', 'Choose a start date'), ('2019-12-31', '2020-01-02', 'Choose a start date')])
+def test_dates_that_cannot_be_used_are_refused(first, last, shown):
+    with pytest.raises(ReportError, match=shown):
+        times(Dates(first, last), NOW)

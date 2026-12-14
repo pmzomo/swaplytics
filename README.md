@@ -2,7 +2,7 @@
 
 Try it: **https://swaply.sayaricyber.co.ke**
 
-See what your Solana swaps really cost. Paste a wallet address, choose 24 hours, 7 days or 30 days, and Swaplytics
+See what your Solana swaps really cost. Paste a wallet address, choose 24 hours, 7 days, 30 days or your own dates, and Swaplytics
 shows each swap's trading fees, price impact (the slippage your own swap caused) and app fees, how much the price moved
 in the seconds before it, what a tighter price limit would have done to that very swap, and what to do next time. Each number is worked out from the records that the trading
 programs wrote at the moment of the swap, so it does not depend on a market price that may be seconds old.
@@ -10,7 +10,8 @@ programs wrote at the moment of the swap, so it does not depend on a market pric
 You never connect a wallet or sign anything. Swaplytics only reads public data.
 
 A report can also be opened from a link, such as `https://swaply.sayaricyber.co.ke/#wallet=ADDRESS&days=7`: the page
-starts it straight away.
+starts it straight away. For chosen dates, use `#wallet=ADDRESS&first=2026-12-08&last=2026-12-14`. Both days are included,
+in UTC, up to 30 days at a time, which is the longest period CoinGecko lists a wallet's trades for.
 
 ## What a report shows
 

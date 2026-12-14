@@ -35,6 +35,14 @@
           <input type="radio" name="days" id="d1" value="1"><label for="d1">24 hours</label>
           <input type="radio" name="days" id="d7" value="7" checked><label for="d7">7 days</label>
           <input type="radio" name="days" id="d30" value="30"><label for="d30">30 days</label>
+          <input type="radio" name="days" id="dates-choice" value="dates"><label for="dates-choice">Choose dates</label>
+        </div>
+        <div id="dates" hidden>
+          <div class="dates">
+            <div><label for="first">From</label><input type="date" id="first" min="2020-01-01" aria-describedby="dates-hint"></div>
+            <div><label for="last">To</label><input type="date" id="last" min="2020-01-01" aria-describedby="dates-hint"></div>
+          </div>
+          <p class="hint" id="dates-hint">Both days are included, up to 30 days. Each day starts at midnight UTC.</p>
         </div>
       </fieldset>
       <button class="button" type="submit" disabled>Show the costs</button>

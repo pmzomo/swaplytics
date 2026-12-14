@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal, localcontext
 from typing import Any
 
@@ -34,6 +34,7 @@ MONEY = {SOL: 'solana', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v': 'usd-coi
          '2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH': 'global-dollar'}
 DAYS = (1, 7, 30)
 DAY = 86_400
+MAX_DAYS = 30                 # CoinGecko refuses to list a wallet's trades for a longer period
 MAX_TRANSACTIONS = 200
 SETTLE = 600                  # seconds: CoinGecko needs a few minutes to list new trades
 FAST = Decimal('0.02')        # CoinGecko's last price this far from the exact price: the price was moving fast
@@ -226,14 +227,49 @@ def check_wallet(wallet: str) -> str:
     return wallet.strip()
 
 
-def build(gecko: Gecko, chain: Chain, wallet: str, days: int, *, now: float | None = None,
+@dataclass(frozen=True)
+class Dates:
+    """Whole days in UTC, both included, such as 2026-12-08 to 2026-12-14."""
+    first: str
+    last: str
+
+
+Period = int | Dates   # the last 1, 7 or 30 days, or chosen dates
+
+
+def times(period: Period, now: float) -> tuple[int, int]:
+    """The start and end of a report as Unix times. The end is never in the last 10 minutes, which CoinGecko may not
+    have listed yet. Raises ReportError when the period cannot be used."""
+    newest = int(now) - SETTLE
+    if not isinstance(period, Dates):
+        if period not in DAYS:
+            raise ReportError('Choose 1, 7 or 30 days.')
+        return newest - period * DAY, newest
+    try:
+        first, last = date.fromisoformat(period.first), date.fromisoformat(period.last)
+    except ValueError:
+        raise ReportError('Choose a start date and an end date.') from None
+    if (first.isoformat(), last.isoformat()) != (period.first, period.last) or first.year < 2020:
+        raise ReportError('Choose a start date and an end date.')
+    if last < first:
+        raise ReportError('The end date is before the start date.')
+    if last > datetime.fromtimestamp(now, UTC).date():
+        raise ReportError('The end date is in the future. Dates are in UTC.')
+    if (last - first).days >= MAX_DAYS:
+        raise ReportError(f'Choose up to {MAX_DAYS} days.')
+    midnight = datetime.min.time()
+    start = int(datetime.combine(first, midnight, UTC).timestamp())
+    end = min(int(datetime.combine(last + timedelta(days=1), midnight, UTC).timestamp()), newest)
+    if end <= start:
+        raise ReportError('This day has only just started. Please try again in a few minutes.')
+    return start, end
+
+
+def build(gecko: Gecko, chain: Chain, wallet: str, period: Period, *, now: float | None = None,
           progress: Callable[[str, int, int], None] = lambda *_: None, workers: int = WORKERS,
           clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
     wallet = check_wallet(wallet)
-    if days not in DAYS:
-        raise ReportError('Choose 1, 7 or 30 days.')
-    end = int(now if now is not None else time.time()) - SETTLE
-    start = end - days * DAY
+    start, end = times(period, now if now is not None else time.time())
     progress('trades', 0, 0)
     legs, unreadable = gecko.trades(wallet, start, end, MAX_TRANSACTIONS)
     by_tx: dict[str, list[Leg]] = defaultdict(list)
@@ -299,7 +335,7 @@ def build(gecko: Gecko, chain: Chain, wallet: str, days: int, *, now: float | No
     results = [replace(r, route=routes[r.tx]) if isinstance(r, Skipped) and r.tx in routes else r for r in results]
     progress('pools', 0, 0)
     pools, listed = _pools(gecko, measured)
-    return _assemble(wallet, days, start, end, results, checks, dollars, names, movements, pools, listed)
+    return _assemble(wallet, period, start, end, results, checks, dollars, names, movements, pools, listed)
 
 
 def _movements(chain: Chain, wallet: str, measured: list[Measured], dollars: dict[str, list[tuple[int, Decimal]]],
@@ -374,7 +410,7 @@ def _pools(gecko: Gecko, measured: list[Measured]) -> tuple[dict[str, Pool], dic
     return used, listed
 
 
-def _assemble(wallet: str, days: int, start: int, end: int, results: list[Measured | Skipped],
+def _assemble(wallet: str, period: Period, start: int, end: int, results: list[Measured | Skipped],
               checks: dict[str, tuple[Decimal, int] | None], dollars: dict[str, list[tuple[int, Decimal]]],
               names: dict[str, Token], movements: dict[str, Movement | NoMovement] | None = None,
               pools: dict[str, Pool] | None = None, listed: dict[str, list[Pool]] | None = None) -> dict[str, Any]:
@@ -445,7 +481,9 @@ def _assemble(wallet: str, days: int, start: int, end: int, results: list[Measur
         summary['extras_usd'] = {k: str(sums[k].quantize(Decimal('0.01'), ROUND_HALF_UP))
                                  for k in ('network_fee', 'tip', 'deposits', 'sent_apart')}
     mints = {m for row in rows for m in (row['paid']['mint'], row['received']['mint'])}
-    return {'wallet': wallet, 'days': days, 'from': iso(start), 'to': iso(end), 'summary': summary,
+    chosen = {'first': period.first, 'last': period.last} if isinstance(period, Dates) else None
+    return {'wallet': wallet, 'days': None if chosen else period, 'dates': chosen, 'from': iso(start), 'to': iso(end),
+            'summary': summary,
             'swaps': rows, 'skipped': skipped,
             'tokens': {m: {'symbol': names[m].symbol, 'name': names[m].name} for m in mints if m in names}}
 

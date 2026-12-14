@@ -1,5 +1,6 @@
 // Swaplytics. Everything from CoinGecko or Solana is shown with textContent, never as HTML.
-import { amount, cell, dollars, dollarsAtLeast, fixed, percent, placesFor, price, shares, short, when } from './format.js';
+import { amount, cell, datesText, dollars, dollarsAtLeast, fixed, percent, placesFor, price, shares, short, when }
+  from './format.js';
 import { POLL_WAIT, followReport, lost } from './poll.js';
 
 const SOL = 'So11111111111111111111111111111111111111112';
@@ -167,16 +168,35 @@ function alertText(text) {
   $('#alert').hidden = !text;
 }
 
+// {days} or {first, last}, as the server wants it, or null after saying what is missing.
+function chosenPeriod() {
+  const days = new FormData($('#ask')).get('days');
+  if (days !== 'dates') return { days: Number(days) };
+  const [first, last] = [$('#first').value, $('#last').value];
+  const missing = !first ? $('#first') : !last ? $('#last') : null;
+  if (!missing) return { first, last };
+  alertText('Please choose a start date and an end date.');
+  missing.focus();
+  return null;
+}
+
+function showDates() {
+  $('#dates').hidden = !$('#dates-choice').checked;
+  $('#first').max = new Date().toISOString().slice(0, 10);  // today in UTC
+  $('#last').max = $('#first').max;
+}
+
 async function start(event) {
   event.preventDefault();
   alertText('');
   const wallet = $('#wallet').value.trim();
-  const days = Number(new FormData($('#ask')).get('days'));
   if (!wallet) {
     alertText('Please paste a Solana wallet address.');
     $('#wallet').focus();
     return;
   }
+  const period = chosenPeriod();
+  if (!period) return;
   const button = $('#ask button[type=submit]');
   button.disabled = true;
   // The newest request wins: a report being followed stops here, and this one is dropped if Back, Cancel or another
@@ -185,11 +205,11 @@ async function start(event) {
   const asked = following;
   try {
     const response = await fetch('/api/reports', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ wallet, days }), signal: AbortSignal.timeout(QUICK_WAIT) });
+      body: JSON.stringify({ wallet, ...period }), signal: AbortSignal.timeout(QUICK_WAIT) });
     const answer = await response.json().catch(() => ({}));
     if (asked !== following) return;
     if (!response.ok) throw new Error(answer.error || 'Something went wrong. Please try again.');
-    history.replaceState(null, '', `#${new URLSearchParams({ wallet, days })}`);
+    history.replaceState(null, '', `#${new URLSearchParams({ wallet, ...period })}`);
     show('working');
     progress({ step: 'trades', done: 0, total: 0 });
     $('#working-title').focus();
@@ -244,7 +264,8 @@ function render(data) {
   const { summary } = data;
   const usd = summary.usd || null;
   const valued = summary.measured - summary.not_valued;
-  $('#period').textContent = `Hidden costs of this wallet's swaps in ${PERIODS[data.days]}`;
+  $('#period').textContent = `Hidden costs of this wallet's swaps ${data.dates ? datesText(data.dates)
+    : `in ${PERIODS[data.days]}`}`;
   $('#total').textContent = usd ? dollars(usd.total) : 'No dollar total';
   $('#total-sub').textContent = usd
     ? `${percent(summary.share)} of the ${dollars(usd.value)} swapped, in ${plural(valued, 'swap', 'swaps')} with a dollar value`
@@ -740,7 +761,8 @@ function download() {
   });
   const text = `﻿${[head, ...measured, ...skipped].map((r) => r.map(cell).join(',')).join('\r\n')}`;
   const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
-  const a = el('a', { href: url, download: `swap-costs-${report.days}-days.csv` });
+  const a = el('a', { href: url, download: `swap-costs-${report.dates
+    ? `${report.dates.first}-to-${report.dates.last}` : `${report.days}-days`}.csv` });
   document.body.append(a);
   a.click();
   a.remove();
@@ -758,6 +780,8 @@ $('#next').addEventListener('click', (event) => {
   row.scrollIntoView({ block: 'start' });
 });
 $('#ask').addEventListener('submit', start);
+$('#ask').addEventListener('change', showDates);
+showDates();  // the browser may have kept the choice from before a reload
 $('#ask button[type=submit]').disabled = false;  // a click before this script ran would have reloaded the page
 $('#cancel').addEventListener('click', stop);
 $('#sort').addEventListener('change', renderSwaps);
@@ -775,7 +799,7 @@ document.querySelector('a.skip')?.addEventListener('click', (event) => {
   $('#main').focus();
 });
 
-// A link can start a report: /#wallet=<address>&days=7. Browsers do not send the part after "#" when they open a page,
+// A link can start a report: /#wallet=<address>&days=7, or &first=2026-12-08&last=2026-12-14 for chosen dates. Browsers do not send the part after "#" when they open a page,
 // and the report is asked for with the address in the body of the request, so the address is never in an address that
 // a web server logs.
 function fromLink() {
@@ -784,6 +808,12 @@ function fromLink() {
   if (!wallet) return;
   $('#wallet').value = wallet;
   if (['1', '7', '30'].includes(options.get('days'))) $(`#d${options.get('days')}`).checked = true;
+  else if (options.get('first') || options.get('last')) {
+    $('#dates-choice').checked = true;
+    $('#first').value = options.get('first') || '';  // the browser keeps a box empty if this is not a date
+    $('#last').value = options.get('last') || '';
+  }
+  showDates();
   $('#ask').requestSubmit();
 }
 // The address leads: a report link starts that report, and an address without one (Back, or the address edited) goes
