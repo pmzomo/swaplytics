@@ -28,3 +28,16 @@ def test_every_javascript_test_file_passes():
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-2000:]
     ran = re.search(r'^# tests (\d+)$', done.stdout, re.MULTILINE)
     assert ran and int(ran.group(1)) > 0
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='Node is not installed')
+def test_missing_parts_are_never_written_on_the_page():
+    """The browser writes "null" for a missing part given straight to replaceChildren or append, as it once did under
+    the replayed limits. So the page only adds parts through el() and fill(), which leave missing ones out."""
+    code = (PROJECT / 'src/swapcost/static/app.js').read_text(encoding='utf-8')
+    assert code.count('.replaceChildren(') == 1 and 'node.replaceChildren(...shown(children))' in code
+    assert code.count('node.append(...shown(children))') == 1
+    found = re.search(r'function shown\(children\) \{\n.*?\n\}\n', code, re.DOTALL)
+    script = found[0] + 'console.log(JSON.stringify(shown(["a", null, false, undefined, "", 0, ["b", null]])))'
+    done = subprocess.run(['node', '-e', script], capture_output=True, text=True, check=True)
+    assert json.loads(done.stdout) == ['a', 0, 'b']

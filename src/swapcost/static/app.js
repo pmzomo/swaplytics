@@ -39,8 +39,17 @@ function el(tag, props = {}, ...children) {
     if (key === 'class') node.className = value;
     else node.setAttribute(key, value === true ? '' : value);
   }
-  node.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== '' && c !== false));
+  node.append(...shown(children));
   return node;
+}
+
+// The browser writes "null" or "false" on the page for a part that is not there, so every change goes through these.
+function shown(children) {
+  return children.flat().filter((c) => c !== null && c !== undefined && c !== '' && c !== false);
+}
+
+function fill(node, ...children) {
+  node.replaceChildren(...shown(children));
 }
 
 function token(mint) {
@@ -250,10 +259,10 @@ function render(data) {
     el('span', { class: 'why' }, why)));
   parts.push(el('li', { class: 'total' }, el('span'), el('span', {}, 'Total hidden costs'),
     el('span', { class: 'num' }, usd ? dollars(usd.total) : '-'), el('span')));
-  $('#parts').replaceChildren(...parts);
-  $('#moves').replaceChildren(...moves(summary.movement));
+  fill($('#parts'), ...parts);
+  fill($('#moves'), ...moves(summary.movement));
   const extras = summary.extras_usd || {};
-  $('#extras').replaceChildren(...EXTRAS
+  fill($('#extras'), ...EXTRAS
     .filter(([name]) => name === 'network_fee' || Number(extras[name] || 0) > 0)
     .map(([name, title, why]) => el('li', { class: 'plain' },
       el('span', {}, title, el('span', { class: 'why' }, why)),
@@ -270,7 +279,7 @@ function render(data) {
     notes.push(el('p', { class: 'note' }, `${plural(summary.not_valued, 'measured swap has', 'measured swaps have')} `
       + 'no dollar value, because no pool on the way used SOL or a dollar stablecoin. They are not in the dollar totals.'));
   }
-  $('#notes').replaceChildren(...notes);
+  fill($('#notes'), ...notes);
   renderNext(summary.advice || []);
   renderExecution(summary.execution);
   renderSwaps();
@@ -312,7 +321,7 @@ function renderNext(groups) {
   const calm = summary.measured ? [el('strong', {}, 'Nothing stands out'),
     el('p', {}, 'Your swaps cost about what these pools charge.')]
     : [el('strong', {}, 'No costs to advise on'), el('p', {}, 'We could not measure any swap\'s cost in this period.')];
-  $('#next').replaceChildren(...(items.length ? items : [el('li', { class: 'calm' }, ...calm)]));
+  fill($('#next'), ...(items.length ? items : [el('li', { class: 'calm' }, ...calm)]));
 }
 
 function renderSwaps() {
@@ -322,7 +331,7 @@ function renderSwaps() {
       || Number(b.share.total) - Number(a.share.total));
   }
   $('#swaps-title').textContent = `Measured swaps (${rows.length})`;
-  $('#swaps').replaceChildren(...(rows.length ? rows.map(swapRow)
+  fill($('#swaps'), ...(rows.length ? rows.map(swapRow)
     : [el('li', { class: 'swap muted' }, 'No swaps could be measured in this period.')]));
 }
 
@@ -511,12 +520,12 @@ function renderExecution(x) {
     sourceLine(['gecko', "Sizes in dollars use CoinGecko's prices. Liquidity is CoinGecko's figure for the pool now, at "
       + 'the time shown. It does not tell you how deep the pool was when you swapped.'])];
   if (!x.groups.length) {
-    card.querySelector('#execution').replaceChildren(el('p', {}, rule),
+    fill(card.querySelector('#execution'), el('p', {}, rule),
       el('p', { class: 'calm-note' }, 'Not enough swaps to compare yet.'
         + (notes.length ? ` ${notes.join('; ')}.` : '')), ...sources);
     return;
   }
-  card.querySelector('#execution').replaceChildren(el('p', { class: 'small' }, rule), ...x.groups.map(executionGroup),
+  fill(card.querySelector('#execution'), el('p', { class: 'small' }, rule), ...x.groups.map(executionGroup),
     notes.length ? el('p', { class: 'small muted' }, `Not compared: ${notes.join('; ')}.`) : null,
     el('p', { class: 'small muted' }, 'This is what happened to these swaps, not a promise about the next one.'),
     ...sources);
@@ -636,14 +645,14 @@ function renderReplay(summary) {
   const skipped = Object.entries(r.not || {}).map(([reason, count]) => `${count} ${NOT_REPLAYED[reason] || reason}`);
   const missing = skipped.length ? `Not replayed: ${skipped.join(', ')}. Open a swap to see why.` : '';
   if (!r.replayed) {
-    box.replaceChildren(el('h3', {}, 'Your price limits, replayed'),
+    fill(box, el('h3', {}, 'Your price limits, replayed'),
       el('p', { class: 'small muted' }, 'We could not replay any of these swaps. We replay swaps that called PumpSwap '
         + `or pump.fun directly, after looking back at the pool, and swaps routed by Jupiter. ${missing}`));
     return;
   }
   const depends = r.settings.some((s) => s.depends);
   const unknown = r.settings.some((s) => s.unknown);
-  box.replaceChildren(el('h3', {}, 'Your price limits, replayed'),
+  fill(box, el('h3', {}, 'Your price limits, replayed'),
     el('p', { class: 'small' }, `With a tighter limit, would your swaps have gone through? We replayed `
       + `${plural(r.replayed, 'swap', 'swaps')}${r.unmeasured ? `, including ${plural(r.unmeasured, 'swap', 'swaps')} `
       + 'whose cost we could not measure (listed under "Not measured")' : ''}.`),
@@ -687,7 +696,7 @@ function renderSkipped() {
   }
   $('#skipped-card').hidden = !report.skipped.length;
   $('#skipped-title').textContent = `Not measured (${report.skipped.length})`;
-  $('#reasons').replaceChildren(...[...groups.values()].sort((a, b) => b.length - a.length).map((items) => el('li', {},
+  fill($('#reasons'), ...[...groups.values()].sort((a, b) => b.length - a.length).map((items) => el('li', {},
     el('span', { class: 'count num' }, String(items.length)), el('span', {}, items[0].message),
     el('details', {}, el('summary', {}, items.length === 1 ? 'Show the transaction' : 'Show the transactions'),
       el('ul', {}, ...items.slice(0, 50).map((item) => el('li', {},
