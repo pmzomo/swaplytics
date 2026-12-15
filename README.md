@@ -207,7 +207,7 @@ depend on how old the trading app's price was, and 6 are not known (only one mom
 
 - [CoinGecko API](https://www.coingecko.com/en/api): wallet trades, pools, token names and prices.
 - [chainkit](https://github.com/pmzomo/chainkit) (`solana-chainkit` on PyPI): our own open source Solana library,
-  developed and published separately before the hackathon (0.1.0 on 25 November 2026). Used here for
+  developed and published separately (0.1.0 on 25 November 2026). Used here for
   talking to Solana's servers.
 - [solders](https://github.com/kevinheavey/solders), [FastAPI](https://fastapi.tiangolo.com),
   [Requests](https://requests.readthedocs.io) and [Uvicorn](https://www.uvicorn.org).
