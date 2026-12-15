@@ -13,6 +13,34 @@ A report can also be opened from a link, such as `https://swaply.sayaricyber.co.
 starts it straight away. For chosen dates, use `#wallet=ADDRESS&first=2026-12-08&last=2026-12-14`. Both days are included,
 in UTC, up to 30 days at a time, which is the longest period CoinGecko lists a wallet's trades for.
 
+## Demo video and screenshots
+
+Demo video (under 3 minutes): https://www.youtube.com/watch?v=pzJhQ3YRQCw
+
+The screenshots are from the live app, with two public Solana wallets that are not ours, on fixed dates so anyone
+opening the same links sees the same numbers:
+[wallet 1, 8 to 13 December 2026](https://swaply.sayaricyber.co.ke/#wallet=5bsrfXg1XbggKqNUbU1KoR6Rqk3K2YvqP8XY9UPA76gf&first=2026-12-08&last=2026-12-13)
+and [wallet 2, 13 December 2026](https://swaply.sayaricyber.co.ke/#wallet=4oAiN4j1hdwemJyeQAj8izT1fGx3q8LcinnGoxV97QZC&first=2026-12-13&last=2026-12-13).
+
+**Wallet 1: the hidden cost, split into trading fees, price impact and app fees.** Most of it is price impact: some
+trades were too big for their pools.
+
+![Wallet 1: $135.86 of hidden costs on $3,551.16 swapped, mostly price impact](docs/screenshots/wallet1-total.png)
+
+**What to do next, and the price limits replayed:** each suggestion links to the swap behind it.
+
+![Suggestions for wallet 1, and a table of what 0.5%, 1%, 2% and 3% price limits would have done](docs/screenshots/wallet1-next.png)
+
+**One swap, worked out:** the exact cost from the pool's own record, the price before the swap, and what tighter
+limits would have done.
+
+![The 23.8 SOL swap: $68.86 of cost, the price before it, and its price limit replayed](docs/screenshots/wallet1-swap.png)
+
+**Wallet 2: a different problem.** Almost half of its hidden cost never reached the pools, most likely a trading app's
+fee.
+
+![Wallet 2: $43.12 of hidden costs, 47% of it app and other fees](docs/screenshots/wallet2-total.png)
+
 ## What a report shows
 
 - **Trading fees:** every fee the pool's program took.
