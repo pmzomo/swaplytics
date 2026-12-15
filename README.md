@@ -26,8 +26,8 @@ in UTC, up to 30 days at a time, which is the longest period CoinGecko lists a w
 - **A replay of tighter limits** on the swap itself: had the limit been 0.5%, 1%, 2% or 3%, would it have gone through,
   or been refused (a missed trade, never "money saved")? It replays the trade on the pool's own records at the moment
   the trader's app most likely showed the price. When the trader's own limit is exactly a round setting from one
-  moment's price, that is the moment the app used. Otherwise two moments are shown, and a setting where they disagree
-  "depends". When only one moment can be replayed and nothing shows the app used it, the result is "not known". Swaps
+  moment's price, that is the moment the trading app used. Otherwise two moments are shown, and a setting where they disagree
+  "depends". When only one moment can be replayed and nothing shows the trading app used it, the result is "not known". Swaps
   routed by Jupiter are replayed exactly: Jupiter's instruction holds its own quote and the trader's limit, and its
   records show what the route delivered, so a tighter limit only changes Jupiter's final check. That works for any
   route, so swaps whose cost cannot be measured (split routes, or pools we cannot read yet) are replayed too: the newest
@@ -146,8 +146,8 @@ block pushed it against them. Details are in [docs/HOW_IT_WORKS.md](docs/HOW_IT_
 
 The limit replay was checked on 150 swaps from the same sample that called PumpSwap directly: 131 could be replayed. For
 25 of them, the trader's own limit was exactly a round setting from one moment's price (24 from just before the block),
-which shows the price their app used. With a 1% limit, 94 would have gone through, 8 would have been refused, 23
-depend on how old the app's price was, and 6 are not known (only one moment could be replayed). See [section 16](docs/HOW_IT_WORKS.md#16-what-a-tighter-limit-would-have-done).
+which shows the price their trading app used. With a 1% limit, 94 would have gone through, 8 would have been refused, 23
+depend on how old the trading app's price was, and 6 are not known (only one moment could be replayed). See [section 16](docs/HOW_IT_WORKS.md#16-what-a-tighter-limit-would-have-done).
 
 ## Limits
 

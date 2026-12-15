@@ -45,7 +45,7 @@
     under "Also paid". They are not part of the hidden cost.</p>
 
   <h2 id="movement">The price before your swap</h2>
-  <p>You decide to swap when your app shows you a price. Your swap lands a few seconds later. If other people trade in
+  <p>You decide to swap when your trading app shows you a price. Your swap lands a few seconds later. If other people trade in
     the pool in between, you get a different price than you saw. This is <strong>market movement</strong>. It is not a
     fee, so it is never added to the cost: it is shown on its own.</p>
   <p>We measure it with Solana alone. Solana lists the transactions that used the pool before your swap, in the order
@@ -59,7 +59,7 @@
     and selling just after. Other traders do it by chance, so we say what happened, never why.</p>
 
   <h2 id="limit">Your price limit (slippage)</h2>
-  <p>When you swap, your app sets a limit: the worst price you will accept. If the price is worse, the swap fails
+  <p>When you swap, your trading app sets a limit: the worst price you will accept. If the price is worse, the swap fails
     instead. A wide limit lets the price move a long way against you before your swap runs. We show how
     much worse your swap could have gone and still gone through.</p>
   <p>We show it when your wallet called the pool's program directly, because then that program checked your limit, or
@@ -71,20 +71,20 @@
   <h2 id="replay">What a tighter limit would have done</h2>
   <p>Advice like "use a tighter limit" is easy to give. We replay your own swap instead: had your limit been 0.5%, 1%,
     2% or 3%, would it have gone through?</p>
-  <p>Your app works out your limit from the price it shows you, and your own swap's price impact is already in that
+  <p>Your trading app works out your limit from the price it shows you, and your own swap's price impact is already in that
     price. So a limit only stops a swap when <em>other</em> people's trades have moved the price too far by the time it
     runs. To replay it, we need two things:</p>
   <ul>
     <li><strong>What you fixed:</strong> the tokens you wanted, or the amount you spent or sold. It is in the instruction
       your wallet called, so we replay swaps that called PumpSwap or pump.fun directly.</li>
-    <li><strong>The pool when your app checked the price.</strong> The pool's own records give it exactly for any moment,
-      but we do not know which moment your app used. So we replay two: just before your swap's block (the freshest price
+    <li><strong>The pool when your trading app checked the price.</strong> The pool's own records give it exactly for any moment,
+      but we do not know which moment your trading app used. So we replay two: just before your swap's block (the freshest price
       any app could show) and about 10 seconds earlier.</li>
   </ul>
   <p>Your own limit often settles it. Apps use settings like 1% or 5%. When your limit is exactly such a setting from
-    one moment's price (to 0.0001%) and not from the other's, that moment is the price your app used, and the replay
-    uses it alone. When it is not, a setting where the two moments disagree shows as "depends on how old your app's
-    price was". When only one moment can be replayed, and your limit does not show that your app used it, each setting
+    one moment's price (to 0.0001%) and not from the other's, that moment is the price your trading app used, and the replay
+    uses it alone. When it is not, a setting where the two moments disagree shows as "depends on how old your trading app's
+    price was". When only one moment can be replayed, and your limit does not show that your trading app used it, each setting
     is "not known", with what that one moment would have given.</p>
   <p>A refused swap is a <strong>missed trade</strong>, never money saved: you keep what you paid with, Solana usually
     still charges the network fee, and nobody knows what the price did next. We replay the trades that really happened;
@@ -144,7 +144,7 @@
       <tr><td>Your price limit</td><td>Your swap's own limit, when the pool's program checked it, or Jupiter's
         instruction for a whole route</td><td>Exact</td></tr>
       <tr><td>What a tighter limit would have done</td><td>Your swap's own instruction and the pool's trade records</td>
-        <td>Exact when your limit shows which price your app used. Otherwise an assumption: we show two moments</td></tr>
+        <td>Exact when your limit shows which price your trading app used. Otherwise an assumption: we show two moments</td></tr>
       <tr><td>What a tighter limit would have done, for a Jupiter route</td><td>Jupiter's quote and your limit in its
         instruction, and its records of each trade, in your transaction</td><td>Exact, for the route you took</td></tr>
       <tr><td>Where you got better execution</td><td>The medians of your own swaps' costs, by pool or route, and
@@ -274,7 +274,7 @@
     <li><strong>Why someone traded just before you.</strong> We show trades in the same block that pushed the price, but
       we cannot see whether they were planned, so we never say that a swap was attacked. Market movement is checked for
       the 10 largest swaps in a report, and only for swaps through a single pool.</li>
-    <li><strong>The price your app showed you.</strong> We do not know exactly when you saw it, so market movement assumes
+    <li><strong>The price your trading app showed you.</strong> We do not know exactly when you saw it, so market movement assumes
       about 10 seconds before your swap. The limit replay uses your own limit to find it when it can, and otherwise
       shows two moments, or says the result is not known.</li>
     <li><strong>Whether another app or route was cheaper.</strong> We do not know what they would have offered at that
@@ -301,7 +301,7 @@
     <li>The limit replay, on 150 swaps from the same sample that called PumpSwap directly: 131 could be replayed, and the
       other 19 could not look back far enough. For 24, the trader's own limit was exactly a round setting from the price
       just before the block, and for 1 from the earlier price. With a 1% limit, 94 of the 131 would have gone through, 8
-      would have been refused, 23 depend on how old the app's price was, and 6 are not known, because only one moment
+      would have been refused, 23 depend on how old the trading app's price was, and 6 are not known, because only one moment
       could be replayed. We wrote the rule for finding the price an
       app used after looking at these swaps, not before.</li>
     <li>For the final test, we wrote the rules down before collecting any data. The sample of 800 transactions comes from

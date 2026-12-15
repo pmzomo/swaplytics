@@ -543,7 +543,7 @@ costs at most that share more. So only other people's trades in between can make
    the amount spent or sold (with a least to receive). In the pool's own units, before fees. So only swaps that called
    PumpSwap or pump.fun directly are replayed. A router checks one limit for its whole route, and may have priced other
    pools too. Orca's price moves in steps, and its record does not show the steps.
-2. The pool when the app worked out the price. The pool's records give it exactly for any moment, from the same look
+2. The pool when the trading app worked out the price. The pool's records give it exactly for any moment, from the same look
    back as market movement: just before the swap's block (before any trades in that block), and about 10 seconds
    earlier.
 
@@ -552,13 +552,13 @@ same, so with T tokens and Q of the quote token in the pool, a buy of t tokens c
 T x a / (Q + a) tokens, and selling a tokens gives Q x a / (T + a). "Needed" is how much worse the real trade was than
 that: the smallest limit that lets it through. Fees are at the same rates at both moments, so they cancel out.
 
-**Which moment the app used.** The trader's own limit (exact, from the record or the instruction) works out to a
+**Which moment the trading app used.** The trader's own limit (exact, from the record or the instruction) works out to a
 setting at each moment: (1 + needed) x (1 + room) - 1 for a most to pay, or 1 - (1 - needed) x (1 - room) for a
 least to receive. Apps use settings like 1% or 5%. When the setting is exactly 0.1%, 0.2%, 0.3% or a multiple of 0.5% up
-to 50% (to within 0.0001%) at one moment and not the other, that moment is the price the app used, and the replay uses
+to 50% (to within 0.0001%) at one moment and not the other, that moment is the price the trading app used, and the replay uses
 it alone. Settings above 50% are left out, because a limit of 100% (no limit at all) says nothing about the moment.
 When neither or both match with different prices, both moments are shown, and a setting where they disagree "depends
-on how old your app's price was". When only one moment can be replayed (the trades in the swap's block could not be
+on how old your trading app's price was". When only one moment can be replayed (the trades in the swap's block could not be
 read, or the pool was too small for the trade at the other moment) and the limit does not show that it was the app's
 price, every setting is "not known": the other moment could have said anything. The page still says what the one moment
 would give, as what would have happened if the app had used that price.
@@ -628,7 +628,7 @@ A swap through Jupiter calls Jupiter's program once. Its instruction holds Jupit
 (`quoted_out_amount`) and the trader's limit (`slippage_bps`). Jupiter runs every trade in the route, then checks one
 thing: that the route delivered at least the quote less the limit. If not, it fails with error 6001, "Slippage
 tolerance exceeded", and nothing is traded. So a tighter limit would not have changed the trades, only that check, and
-the replay needs no guess about when the app checked the price and no pool math. It works for any route, split or
+the replay needs no guess about when the trading app checked the price and no pool math. It works for any route, split or
 not, through any pools.
 
 What we read, all from the swap's own transaction:

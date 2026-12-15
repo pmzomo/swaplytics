@@ -137,7 +137,7 @@ const ADVICE = {
     title: 'The price was moving fast',
     one: (a) => `The price moved ${percent(a.share)} against you in the ${a.seconds ? plural(a.seconds, 'second', 'seconds')
       : 'moments'} before your swap${about(a.usd)}, while ${plural(a.others, 'other transaction', 'other transactions')} `
-      + 'used the pool. The price your app showed may have been out of date. A tighter price limit makes such a swap '
+      + 'used the pool. The price your trading app showed may have been out of date. A tighter price limit makes such a swap '
       + 'fail instead.',
     all: (g) => `On ${plural(g.count, 'swap', 'swaps')}, the price moved 2% or more against you in the seconds before `
       + `your swap landed${about(g.usd)}. The price an app shows can be seconds old.`,
@@ -465,11 +465,11 @@ function before(row) {
 function protection(row) {
   const lines = [el('h4', {}, 'Your price limit (slippage)')];
   if (!row.limit) {
-    lines.push(el('p', { class: 'muted' }, 'Not shown: your app checked the limit itself, through another program, or '
+    lines.push(el('p', { class: 'muted' }, 'Not shown: your trading app checked the limit itself, through another program, or '
       + 'the pool does not record it.'));
   } else {
     const room = row.limit.room;
-    lines.push(el('p', {}, (row.limit.by === 'jupiter' ? `Your app set a limit of ${setting(row.limit.setting)} from `
+    lines.push(el('p', {}, (row.limit.by === 'jupiter' ? `Your trading app set a limit of ${setting(row.limit.setting)} from `
       + "Jupiter's quote, and Jupiter checked it once for the whole route. " : '')
       + (big(room) ? 'Your swap had almost no price limit: it would have gone through at nearly any price.'
         : `Your swap would have gone through even at a price ${percent(room)} worse than it got.`)),
@@ -556,7 +556,7 @@ function renderExecution(x) {
 const RESULTS = {
   through: ['Went through', 'good'],
   refused: ['Refused: a missed trade', 'bad'],
-  depends: ['Depends on how old your app\'s price was', 'warn'],
+  depends: ['Depends on how old your trading app\'s price was', 'warn'],
   unknown: ['Not known', 'warn'],
 };
 const SEEN = { through: 'would have gone through', refused: 'would have been refused', depends: 'depends' };
@@ -601,23 +601,23 @@ function replayed(row) {
       + 'might have picked another route.']));
   } else if (used) {
     parts.push(el('p', {}, `Your limit is exactly ${percent(used.setting)} from the pool's price `
-      + `${momentWords(r, used.name)}, so that is the price your app showed you. Since then, ${since(used)}`
+      + `${momentWords(r, used.name)}, so that is the price your trading app showed you. Since then, ${since(used)}`
       + (Number(used.needed) > 0 ? `: it needed a limit of at least ${percent(used.needed)}.` : '.')),
     sourceLine(['exact', 'Your swap\'s own limit and the pool\'s own records. Apps use settings like 1% or 5%, so a '
-      + 'limit that is exactly one of them shows which price the app worked from.']));
+      + 'limit that is exactly one of them shows which price the trading app worked from.']));
   } else if (r.moments.length === 1) {
     const [only] = r.moments;
     parts.push(el('p', {}, `We could replay only one moment, ${momentWords(r, only.name)}, because `
       + (only.name === 'earlier' ? 'the trades in your swap\'s block could not be read. '
         : 'the pool was too small for this trade at the earlier moment. ')
-      + `Since then, ${since(only)}. Your app may have used another price, so we do not know what these limits would `
-      + 'have done. Each box says what would have happened if your app had used this one.'),
-    sourceLine(['guess', 'The pool\'s own records give its price at that moment exactly. Whether your app used it is '
+      + `Since then, ${since(only)}. Your trading app may have used another price, so we do not know what these limits would `
+      + 'have done. Each box says what would have happened if your trading app had used this one.'),
+    sourceLine(['guess', 'The pool\'s own records give its price at that moment exactly. Whether your trading app used it is '
       + 'not known.']));
   } else {
-    parts.push(el('p', {}, 'We do not know exactly when your app checked the price, so we replay two moments. ',
+    parts.push(el('p', {}, 'We do not know exactly when your trading app checked the price, so we replay two moments. ',
       ...r.moments.map((m, i) => `${i ? ' ' : ''}From ${momentWords(r, m.name)}, ${since(m)}.`)),
-    sourceLine(['guess', 'The pool\'s own records give its price at each moment exactly. Which moment your app used '
+    sourceLine(['guess', 'The pool\'s own records give its price at each moment exactly. Which moment your trading app used '
       + 'is the assumption: most apps that we can tell used the price just before the block.']));
   }
   parts.push(el('ul', { class: 'replay', 'aria-label': 'Each price limit, and what it would have done' },
@@ -653,7 +653,7 @@ function resultWords(results) {
   return `refused at ${list(refused)}, went through at ${list(through)}`;
 }
 
-// The smallest of the settings that would have let a swap through, whichever moment the app used.
+// The smallest of the settings that would have let a swap through, whichever moment the trading app used.
 function enough(row) {
   return row?.replay?.results?.find((x) => x.result === 'through')?.limit;
 }
@@ -692,10 +692,10 @@ function renderReplay(summary) {
       + (r.jupiter < r.replayed ? " The rest were replayed on the pool's own records." : '')) : null,
     sourceLine(r.identified === r.replayed ? ['exact', 'Each swap\'s own limit, or Jupiter\'s quote, showed which price '
       + 'it was checked against.']
-      : ['guess', 'We do not always know when your app checked the price'
+      : ['guess', 'We do not always know when your trading app checked the price'
         + (depends ? ', so "depends" means it turns on how old that price was.' : '.') + (r.identified ? ` For ${plural(r.identified, 'swap', 'swaps')}, the swap's own limit `
-        + 'showed which price the app used.' : '')
-        + (unknown ? ' "Not known" means we could replay only one moment, and nothing shows that your app used it.'
+        + 'showed which price the trading app used.' : '')
+        + (unknown ? ' "Not known" means we could replay only one moment, and nothing shows that your trading app used it.'
           : '')]),
     missing && el('p', { class: 'small muted' }, missing));
 }
@@ -734,7 +734,7 @@ function download() {
     'Value (USD)', 'Cost (USD)', 'Trading fees (USD)', 'Price impact (USD)', 'App and other fees (USD)',
     'Network fee (SOL)', 'Tip (SOL)', 'Deposits (SOL)', 'SOL sent to other accounts', 'CoinGecko gap %',
     'Price moving fast', 'Market movement %', 'Market movement seconds', 'Pushed in the same block %',
-    'Price limit %', 'Price limit setting %', 'Advice', 'Replay: price the app used',
+    'Price limit %', 'Price limit setting %', 'Advice', 'Replay: price the trading app used',
     'Replay: limit needed % (just before the block)', 'Replay: limit needed % (earlier)',
     "Replay: limit needed % (Jupiter's quote)", 'Replay 0.5%', 'Replay 1%', 'Replay 2%', 'Replay 3%', 'Replay note'];
   const results = (r) => [0, 1, 2, 3].map((i) => r.replay?.results?.[i]).map((x) => (!x ? ''
@@ -753,7 +753,7 @@ function download() {
     const row = Array(head.length).fill('');
     [row[0], row[1], row[2], row[3]] = [s.time, s.tx, 'not measured', s.message + (s.detail ? ` (${s.detail})` : '')];
     if (s.replay) {
-      row[head.indexOf('Replay: price the app used')] = "Jupiter's quote";
+      row[head.indexOf('Replay: price the trading app used')] = "Jupiter's quote";
       row[head.indexOf("Replay: limit needed % (Jupiter's quote)")] = s.replay.route.needed;
       results(s).forEach((value, i) => { row[head.indexOf('Replay 0.5%') + i] = value; });
     }
