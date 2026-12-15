@@ -13,9 +13,7 @@ A report can also be opened from a link, such as `https://swaply.sayaricyber.co.
 starts it straight away. For chosen dates, use `#wallet=ADDRESS&first=2026-12-08&last=2026-12-14`. Both days are included,
 in UTC, up to 30 days at a time, which is the longest period CoinGecko lists a wallet's trades for.
 
-## Demo video and screenshots
-
-Demo video (under 3 minutes): https://www.youtube.com/watch?v=pzJhQ3YRQCw
+## Screenshots
 
 The screenshots are from the live app, with two public Solana wallets that are not ours, on fixed dates so anyone
 opening the same links sees the same numbers:
